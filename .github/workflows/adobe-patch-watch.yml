@@ -130,7 +130,9 @@ jobs:
             exit 1
           fi
 
-          curl -s --max-time 900 "http://localhost:${PORT}/wheels/core/tests?db=sqlite&format=json" -o /tmp/result.json || true
+          HTTP_CODE=$(curl -s --max-time 900 -o /tmp/result.json -w '%{http_code}' "http://localhost:${PORT}/wheels/core/tests?db=sqlite&format=json" || true)
+          echo "Engine build: ${BUILD}"
+          echo "Suite HTTP status: ${HTTP_CODE}"
           RESULT=$(python3 - <<'PY'
           import json
           try:
@@ -161,10 +163,14 @@ jobs:
               print(f"{entry.get('recheck', '')}|{entry.get('reason', '')}")
           PY
           )
-          if [ "$FAIL" != "0" ] || [ "$ERROR" != "0" ] || [ "$RESULT" = "UNPARSEABLE" ]; then
+          # A 500 error envelope has no totals at all (pass=0 fail=0 error=0),
+          # so "no failures" alone is not a green result: require HTTP 200 and at
+          # least one passing spec.
+          if [ "$HTTP_CODE" != "200" ] || [ -n "$WHERE" ] || [ "$PASS" -lt 1 ] || [ "$FAIL" != "0" ] || [ "$ERROR" != "0" ] || [ "$RESULT" = "UNPARSEABLE" ]; then
             if [ -n "$KNOWN" ]; then
               RECHECK=${KNOWN%%|*}
               REASON=${KNOWN#*|}
+              echo "KNOWN-BAD (recheck ${RECHECK}): ${REASON}"
               echo "::warning::${ENGINE} ${BUILD}: suite failed but this patch is listed known-bad (recheck ${RECHECK}): ${REASON}"
               echo "| Verdict | :warning: KNOWN-BAD (recheck ${RECHECK}) |" >> "$GITHUB_STEP_SUMMARY"
               echo "| Reason | ${REASON} |" >> "$GITHUB_STEP_SUMMARY"
