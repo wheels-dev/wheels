@@ -1,0 +1,179 @@
+name: Adobe current-patch watch
+
+# Observational, NOT a gate (#4715). The compat matrix pins the Adobe builds
+# baked into the images; those pins age, and an Adobe patch can change engine
+# behaviour (e.g. the CF-4234761 replacement-escape change) while the gating
+# legs stay green. This workflow builds each Adobe image at the CURRENT
+# ForgeBox patch, runs the core SQLite suite, and reports the build it ran.
+# It runs on its own schedule and its jobs are continue-on-error, so a red
+# result is visible without blocking any PR. Known-bad patches are listed with
+# their evidence and a recheck date in tools/docker/adobe-patch-known-bad.json
+# and report as KNOWN-BAD instead of a fresh failure.
+
+on:
+  schedule:
+    - cron: '0 9 * * 1'   # Mondays 09:00 UTC
+  workflow_dispatch:
+    inputs:
+      engine:
+        description: 'adobe2023, adobe2025, or blank for both'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    name: Resolve current Adobe patches
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.resolve.outputs.matrix }}
+    steps:
+      - name: Resolve the newest patch from ForgeBox
+        id: resolve
+        env:
+          WANT: ${{ inputs.engine }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, re, urllib.request
+          want = os.environ.get("WANT", "").strip()
+          with urllib.request.urlopen("https://forgebox.io/api/v1/entry/adobe/versions?maxRows=200") as r:
+              versions = [v["version"] for v in json.load(r)["data"]]
+          def key(v):
+              return tuple(int(x) for x in v.split("+")[0].split("."))
+          include = []
+          for engine, major in (("adobe2023", "2023"), ("adobe2025", "2025")):
+              if want and engine != want:
+                  continue
+              cand = [v for v in versions if re.fullmatch(major + r"\.\d+\.\d+\+\d+", v)]
+              if cand:
+                  include.append({"engine": engine, "version": max(cand, key=key)})
+          print("matrix=" + json.dumps({"include": include}))
+          PY
+
+  observe:
+    name: "Adobe current patch (observational): ${{ matrix.engine }}"
+    needs: resolve
+    if: needs.resolve.outputs.matrix != ''
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
+    runs-on: ubuntu-24.04
+    env:
+      ENGINE: ${{ matrix.engine }}
+      VERSION: ${{ matrix.version }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Point this throwaway checkout at the current patch
+        run: |
+          python3 - <<'PY'
+          import json, os
+          engine, version = os.environ["ENGINE"], os.environ["VERSION"]
+          path = f"tools/docker/{engine}/server.json"
+          with open(path) as f:
+              data = json.load(f)
+          data["app"]["cfengine"] = f"adobe@{version}"
+          with open(path, "w") as f:
+              json.dump(data, f, indent="\t")
+          PY
+          git diff --stat
+
+      - name: Build and start at ${{ matrix.version }}
+        run: |
+          docker compose build --build-arg "CFENGINE=adobe@${VERSION}" "$ENGINE"
+          docker compose up -d "$ENGINE"
+
+      - name: Run the suite and report the build
+        id: suite
+        run: |
+          case "$ENGINE" in
+            adobe2023) PORT=62023 ;;
+            adobe2025) PORT=62025 ;;
+            *) echo "::error::unknown engine $ENGINE"; exit 2 ;;
+          esac
+          CONTAINER="wheels-${ENGINE}-1"
+          READY=false
+          for i in $(seq 1 120); do
+            CODE=$(curl -s -o /dev/null --max-time 8 -w '%{http_code}' "http://localhost:${PORT}/" 2>/dev/null || true)
+            if [ "$CODE" = "200" ]; then READY=true; break; fi
+            sleep 10
+          done
+          BUILD="unknown"
+          if docker inspect "$CONTAINER" >/dev/null 2>&1; then
+            BUILD=$(docker exec "$CONTAINER" box server info --json 2>/dev/null \
+              | python3 -c 'import json,sys; print(json.load(sys.stdin).get("engineVersion","unknown"))' 2>/dev/null || echo unknown)
+          fi
+          echo "build=${BUILD}" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Adobe current-patch watch: ${ENGINE}"
+            echo ""
+            echo "| Field | Value |"
+            echo "|-------|-------|"
+            echo "| Requested patch | \`adobe@${VERSION}\` |"
+            echo "| Engine build actually started | \`${BUILD}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$READY" != "true" ]; then
+            echo "| Suite | :x: engine never became ready (last HTTP ${CODE:-000}) |" >> "$GITHUB_STEP_SUMMARY"
+            docker logs "$CONTAINER" 2>&1 | tail -50 || true
+            exit 1
+          fi
+
+          curl -s --max-time 900 "http://localhost:${PORT}/wheels/core/tests?db=sqlite&format=json" -o /tmp/result.json || true
+          RESULT=$(python3 - <<'PY'
+          import json
+          try:
+              d = json.load(open("/tmp/result.json"))
+          except Exception:
+              print("UNPARSEABLE")
+              raise SystemExit(0)
+          print(f"{d.get('totalPass', 0)} {d.get('totalFail', 0)} {d.get('totalError', 0)} {d.get('location', {}).get('template', '')}")
+          PY
+          )
+          PASS=$(echo "$RESULT" | awk '{print $1}')
+          FAIL=$(echo "$RESULT" | awk '{print $2}')
+          ERROR=$(echo "$RESULT" | awk '{print $3}')
+          WHERE=$(echo "$RESULT" | cut -d' ' -f4-)
+          echo "Result: pass=${PASS} fail=${FAIL} error=${ERROR} where=${WHERE}"
+          echo "| Suite | pass=${PASS}, fail=${FAIL}, error=${ERROR} |" >> "$GITHUB_STEP_SUMMARY"
+
+          KNOWN=$(python3 - "$ENGINE" "$VERSION" <<'PY'
+          import json, sys
+          engine, version = sys.argv[1], sys.argv[2]
+          try:
+              data = json.load(open("tools/docker/adobe-patch-known-bad.json"))
+          except Exception:
+              print("")
+              raise SystemExit(0)
+          entry = data.get(engine, {}).get(version)
+          if entry:
+              print(f"{entry.get('recheck', '')}|{entry.get('reason', '')}")
+          PY
+          )
+          if [ "$FAIL" != "0" ] || [ "$ERROR" != "0" ] || [ "$RESULT" = "UNPARSEABLE" ]; then
+            if [ -n "$KNOWN" ]; then
+              RECHECK=${KNOWN%%|*}
+              REASON=${KNOWN#*|}
+              echo "::warning::${ENGINE} ${BUILD}: suite failed but this patch is listed known-bad (recheck ${RECHECK}): ${REASON}"
+              echo "| Verdict | :warning: KNOWN-BAD (recheck ${RECHECK}) |" >> "$GITHUB_STEP_SUMMARY"
+              echo "| Reason | ${REASON} |" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "::error::${ENGINE} ${BUILD}: suite failed on the current patch (pass=${PASS} fail=${FAIL} error=${ERROR} where=${WHERE}) — not listed known-bad"
+            echo "| Verdict | :x: FAILED — not a known-bad patch; treat as Adobe-changed-or-Wheels-broke and investigate |" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "| Verdict | :white_check_mark: green on the current patch |" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: adobe-patch-watch-${{ matrix.engine }}-${{ matrix.version }}
+          path: |
+            /tmp/result.json
+            tools/docker/adobe-patch-known-bad.json
+          if-no-files-found: ignore

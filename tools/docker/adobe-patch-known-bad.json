@@ -1,0 +1,19 @@
+{
+  "_note": "Versions listed here are observed by adobe-patch-watch.yml but their suite failure is expected and does not turn the observational job red. Every entry must carry the evidence and a recheck date; recheck means re-run the watch and either delete the entry (green) or update it with new evidence.",
+  "adobe2023": {
+    "2023.0.26+331018": {
+      "status": "known-bad",
+      "recheck": "2026-12-15",
+      "reason": "Wheels' where-clause masking is corrupted on Adobe CF 2023 u26: `ReReplace(..., \"\\1?\\8\", \"all\")` in vendor/wheels/model/sql.cfm:1438 returns `username1?8` for a masked `username='...'` condition instead of `username=?`, so the where parser throws Wheels.UnbindableWhereValue.",
+      "evidence": "Local adobe2023 image rebuilt with adobe@2023.0.26+331018 (server.json + Dockerfile ARG), sqlite; GET /wheels/core/tests?db=sqlite&format=json -> HTTP 500 at vendor/wheels/model/sql.cfm:1548 (Wheels.UnbindableWhereValue path). Instrumented stage-1 log: input=[username='<sentinel>746f6e7970'] stage1=[username1?8]. The same instrumentation on the pinned u11 build returns username=?."
+    }
+  },
+  "adobe2025": {
+    "2025.0.14+332029": {
+      "status": "known-bad",
+      "recheck": "2026-12-15",
+      "reason": "Same masked-where corruption as adobe2023 u26 on Adobe CF 2025 u14.",
+      "evidence": "Local adobe2025 image rebuilt with adobe@2025.0.14+332029; GET /wheels/core/tests?db=sqlite&format=json -> HTTP 500 at vendor/wheels/model/sql.cfm:1548 (Wheels.UnbindableWhereValue path)."
+    }
+  }
+}

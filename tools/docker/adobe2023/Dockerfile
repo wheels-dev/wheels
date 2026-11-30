@@ -14,7 +14,11 @@ ENV ENV_MODE                "remote"
 ENV BOX_SERVER_CFCONFIGFILE "/wheels-test-suite/CFConfig.json"
 ENV BOX_SERVER_PROFILE      "none"
 ENV BOX_INSTALL             TRUE
-ENV BOX_SERVER_APP_CFENGINE "adobe@2023.0.11+330706"
+# The pinned engine is the default; adobe-patch-watch.yml overrides it with
+# --build-arg CFENGINE=adobe@<current patch> to observe the patch users run
+# without moving the gating matrix (tools/docker/adobe-patch-known-bad.json).
+ARG CFENGINE=adobe@2023.0.11+330706
+ENV BOX_SERVER_APP_CFENGINE "${CFENGINE}"
 
 # Set working directory
 WORKDIR ${APP_DIR}

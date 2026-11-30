@@ -423,6 +423,29 @@ jobs:
             exit 1
           fi
 
+      # The summary must say which engine build each leg actually ran, not only
+      # the pin we configured (#4715). `box server info` reports the engine
+      # CommandBox resolved in the container; it runs even when readiness failed
+      # so a red leg still names its build.
+      - name: Record engine build
+        id: engine
+        if: always()
+        env:
+          CFENGINE: ${{ matrix.cfengine }}
+        run: |
+          CONTAINER="wheels-${CFENGINE}-1"
+          BUILD="unknown"
+          if docker inspect "$CONTAINER" >/dev/null 2>&1; then
+            BUILD=$(docker exec "$CONTAINER" box server info --json 2>/dev/null \
+              | python3 -c 'import json,sys; print(json.load(sys.stdin).get("engineVersion","unknown"))' 2>/dev/null || echo unknown)
+          fi
+          echo "build=${BUILD}" >> "$GITHUB_OUTPUT"
+          echo "Engine build: \`${CFENGINE}\` \`${BUILD}\`" >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p /tmp/test-results
+          printf '{"engine":"%s","database":"%s","build":"%s"}\n' \
+            "${CFENGINE}" "${{ matrix.database }}" "${BUILD}" \
+            > "/tmp/test-results/${CFENGINE}-${{ matrix.database }}-build.json"
+
       - name: Patch Adobe CF serialfilter.txt for Oracle JDBC
         if: (matrix.cfengine == 'adobe2023' || matrix.cfengine == 'adobe2025') && matrix.database == 'oracle'
         run: |
@@ -647,6 +670,8 @@ jobs:
         run: |
           DB="${{ matrix.database }}"
           echo "### ${{ matrix.cfengine }} + ${DB} Test Results" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "Engine build: \`${{ steps.engine.outputs.build }}\`" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "| Database | Result |" >> $GITHUB_STEP_SUMMARY
           echo "|----------|--------|" >> $GITHUB_STEP_SUMMARY
@@ -914,6 +939,23 @@ jobs:
             echo "$MATRIX_MD"
             echo "MATRIX_GRID_EOF"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Record engine builds in the summary
+        if: always()
+        run: |
+          {
+            echo ""
+            echo "### Engine builds observed"
+            echo ""
+            echo "| Engine | Build |"
+            echo "|--------|-------|"
+            for f in results/*/*-build.json; do
+              [ -f "$f" ] || continue
+              jq -r '"| `" + .engine + "` | `" + .build + "` |"' "$f"
+            done | sort -u
+            echo ""
+            echo "**Adobe current-patch watch (non-blocking, not a gate):** [latest run](${{ github.server_url }}/${{ github.repository }}/actions/workflows/adobe-patch-watch.yml) — observes the newest Adobe patch separately from the gating legs above."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Post matrix to PR
         if: github.event_name == 'pull_request'
