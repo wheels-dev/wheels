@@ -13,6 +13,14 @@ name: Adobe current-patch watch
 on:
   schedule:
     - cron: '0 9 * * 1'   # Mondays 09:00 UTC
+  # Also run when this workflow or its known-bad list changes: a new workflow
+  # cannot be workflow_dispatch-ed before it exists on the default branch, and
+  # an edit to the observer should be validated by its own run. No other paths,
+  # so ordinary PRs still do not run it.
+  pull_request:
+    paths:
+      - .github/workflows/adobe-patch-watch.yml
+      - tools/docker/adobe-patch-known-bad.json
   workflow_dispatch:
     inputs:
       engine:
