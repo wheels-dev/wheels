@@ -702,9 +702,13 @@ jobs:
           bash tools/ci/dump-failure-logs.sh \
             --container "wheels-${{ matrix.cfengine }}-1" \
             --service "${{ matrix.cfengine }}" || true
-          bash tools/ci/dump-failure-logs.sh \
-            --container "wheels-${{ matrix.database }}-1" \
-            --service "${{ matrix.database }}" || true
+          # sqlite/h2 have no compose service; asking compose for their logs
+          # only prints "no such service".
+          if [ "${{ matrix.database }}" != "sqlite" ] && [ "${{ matrix.database }}" != "h2" ]; then
+            bash tools/ci/dump-failure-logs.sh \
+              --container "wheels-${{ matrix.database }}-1" \
+              --service "${{ matrix.database }}" || true
+          fi
 
       - name: Upload test result artifacts
         if: always()
