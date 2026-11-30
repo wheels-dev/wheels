@@ -42,6 +42,10 @@ jobs:
         with:
           ref: develop
           fetch-depth: 1
+          # create-pull-request installs its own auth header; checkout@v6's
+          # persisted header made git send "Duplicate header: Authorization"
+          # and the step died before opening the PR (seen on dispatch 46500319558).
+          persist-credentials: false
 
       - name: Check for a newer release and run the suite
         env:
