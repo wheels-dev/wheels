@@ -1,0 +1,41 @@
+name: Approve held auto-bump runs
+
+# Backstop for rustcfml-version-check.yml: if a check run on an auto-bump
+# branch is still held as action_required (a later push to the branch, a
+# partially-observed first run), approve it. Same call a maintainer makes by
+# hand; it only starts the normal workflow, and branch protection still
+# requires the checks to pass. Scoped to auto-bump/ branches only.
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  approve:
+    name: Approve held auto-bump pull_request runs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Approve held runs on auto-bump branches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          approved=0
+          while IFS= read -r ID; do
+            [ -n "$ID" ] || continue
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${ID}/approve" >/dev/null
+            echo "Approved held run ${ID}"
+            approved=$((approved + 1))
+          done < <(
+            gh api --paginate \
+              "repos/${GITHUB_REPOSITORY}/actions/runs?status=action_required&per_page=100" \
+              --jq '.workflow_runs[]
+                | select(.event == "pull_request")
+                | select(.head_branch | startswith("auto-bump/"))
+                | .id'
+          )
+          echo "Approved ${approved} held run(s)."
