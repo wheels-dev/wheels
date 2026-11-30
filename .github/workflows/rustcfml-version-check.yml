@@ -124,4 +124,32 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NEW_PR: ${{ steps.cpr.outputs.pull-request-number }}
           DRY_RUN: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) && 'true' || 'false' }}
-        run: bash tools/rustcfml/close-superseded-bumps.sh "$NEW_PR" "$DRY_RUN"
+        run: |
+          set -euo pipefail
+          echo "New bump PR: #${NEW_PR} (dry-run: ${DRY_RUN})"
+          # gh reports the token-authored bot as "app/github-actions" in pr list,
+          # while the REST API reports "github-actions[bot]"; accept both. Only
+          # the automation's auto-bump/rustcfml-* PRs are ever closed.
+          found=0
+          while IFS=$'\t' read -r NUMBER BRANCH CREATED; do
+            [ -n "$NUMBER" ] || continue
+            found=1
+            [ "$NUMBER" = "$NEW_PR" ] && continue
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "would close #${NUMBER} (${BRANCH}, opened ${CREATED}) — superseded by #${NEW_PR}"
+              continue
+            fi
+            echo "Closing #${NUMBER} (${BRANCH}) — superseded by #${NEW_PR}"
+            gh pr comment "$NUMBER" --body "Superseded by #${NEW_PR}, which pins a newer RustCFML release. Closing so the bump queue does not stack."
+            gh pr close "$NUMBER" --reason "not planned"
+          done < <(
+            gh pr list --state open --limit 200 \
+              --json number,headRefName,author,createdAt \
+              --jq '.[]
+                | select(.author.login == "github-actions[bot]" or .author.login == "app/github-actions")
+                | select(.headRefName | startswith("auto-bump/rustcfml-"))
+                | [.number, .headRefName, .createdAt] | @tsv'
+          )
+          if [ "$found" -eq 0 ]; then
+            echo "No open auto-bump PRs."
+          fi
