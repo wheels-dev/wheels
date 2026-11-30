@@ -440,6 +440,7 @@ jobs:
               | python3 -c 'import json,sys; print(json.load(sys.stdin).get("engineVersion","unknown"))' 2>/dev/null || echo unknown)
           fi
           echo "build=${BUILD}" >> "$GITHUB_OUTPUT"
+          echo "Engine build: ${CFENGINE} ${BUILD}"
           echo "Engine build: \`${CFENGINE}\` \`${BUILD}\`" >> "$GITHUB_STEP_SUMMARY"
           mkdir -p /tmp/test-results
           printf '{"engine":"%s","database":"%s","build":"%s"}\n' \
