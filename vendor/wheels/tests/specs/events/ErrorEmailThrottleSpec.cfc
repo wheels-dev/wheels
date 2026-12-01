@@ -254,12 +254,20 @@ component extends="wheels.WheelsTest" {
 
 			it("warns once, not per failure, when the throttle lock is unavailable", () => {
 				var em = mailer();
+				// Count the warnings, not just the flag: a regression that keeps the
+				// flag set but drops the early return would log per failure and must
+				// fail here. The seam is $errorEmailThrottleLogWarning.
+				prepareMock(em);
+				em.$("$errorEmailThrottleLogWarning");
 				expect(StructKeyExists(application.wheels, "$errorEmailThrottleLockWarned")).toBeFalse();
 				em.$warnErrorEmailThrottleLockFailure();
-				expect(StructKeyExists(application.wheels, "$errorEmailThrottleLockWarned")).toBeTrue();
-				// The second call must take the early return (one warning total).
 				em.$warnErrorEmailThrottleLockFailure();
-				expect(application.wheels.$errorEmailThrottleLockWarned).toBeTrue();
+				em.$warnErrorEmailThrottleLockFailure();
+				expect(em.$count("$errorEmailThrottleLogWarning")).toBe(
+					1,
+					"the lock warning must be written once per application, not once per failure"
+				);
+				expect(StructKeyExists(application.wheels, "$errorEmailThrottleLockWarned")).toBeTrue();
 			});
 
 		});
