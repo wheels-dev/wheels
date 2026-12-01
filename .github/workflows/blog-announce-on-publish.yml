@@ -33,7 +33,7 @@ concurrency:
 jobs:
   announce:
     name: Announce published posts
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - name: Generate App token
