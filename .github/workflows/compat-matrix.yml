@@ -375,7 +375,7 @@ jobs:
                 continue
               else
                 echo "::error::Container $CONTAINER failed to start after $MAX_RESTARTS restart attempts"
-                docker logs "$CONTAINER" 2>&1 | tail -100
+                bash tools/ci/dump-failure-logs.sh --container "$CONTAINER" --service "$CFENGINE" || true
                 exit 1
               fi
             fi
@@ -411,17 +411,15 @@ jobs:
               echo "::notice::No HTTP response received — engine likely never bound to port $PORT."
             else
               echo "::notice::HTTP $LAST_HTTP_CODE received — engine bound to port $PORT but app is returning errors."
-              echo "=== Final response body (first 500 bytes) ==="
-              curl -s --max-time 5 "http://localhost:${PORT}/" 2>/dev/null | head -c 500 || true
-              echo
-              echo "=== /end response body ==="
             fi
-            echo "=== Container logs (stack frames stripped, last 100 lines) ==="
-            docker logs "$CONTAINER" 2>&1 | grep -vE '^\s*at\s|runwar\.context -[[:space:]]+at[[:space:]]' | tail -100
-            echo "=== /end filtered logs ==="
-            echo "=== Container logs (raw, last 200 lines) ==="
-            docker logs "$CONTAINER" 2>&1 | tail -200
-            echo "=== /end raw logs ==="
+            # The old dump was `docker logs | tail -100`, which on Adobe landed
+            # on package-deployment chatter from minutes earlier; the Wheels
+            # init exception the 500 page names was never shown (#4714).
+            bash tools/ci/dump-failure-logs.sh \
+              --container "$CONTAINER" \
+              --service "$CFENGINE" \
+              --url "http://localhost:${PORT}/" \
+              --body-out "/tmp/test-results/${CFENGINE}-${{ matrix.database }}-startup-body.html" || true
             exit 1
           fi
 
@@ -456,9 +454,7 @@ jobs:
           done
           if [ "$READY" != "true" ]; then
             echo "::error::CF engine did not come back after the serialfilter restart (${MAX_WAIT} attempts)"
-            echo "=== Container logs (raw, last 200 lines) ==="
-            docker logs "$CONTAINER" 2>&1 | tail -200
-            echo "=== /end raw logs ==="
+            bash tools/ci/dump-failure-logs.sh --container "$CONTAINER" --service "${{ matrix.cfengine }}" || true
             exit 1
           fi
 
@@ -698,18 +694,34 @@ jobs:
           echo "=== Docker Container Status ==="
           docker ps -a
 
-          echo -e "\n=== CF Engine Logs ==="
-          docker logs $(docker ps -aq -f "name=${{ matrix.cfengine }}") 2>&1 | tail -100 || echo "Could not get logs"
-
-          echo -e "\n=== Database Container Logs ==="
-          docker logs $(docker ps -aq -f "name=${{ matrix.database }}") 2>&1 | tail -30 || echo "Could not get logs"
+          # `docker logs $(docker ps -aq -f name=...)` silently ran `docker logs`
+          # with no argument when the filter matched nothing (printing the help
+          # text). Address the expected container directly and fall back to
+          # `docker compose logs`, which resolves the service even after the
+          # container is recreated or removed.
+          bash tools/ci/dump-failure-logs.sh \
+            --container "wheels-${{ matrix.cfengine }}-1" \
+            --service "${{ matrix.cfengine }}" || true
+          # sqlite/h2 have no compose service; asking compose for their logs
+          # only prints "no such service".
+          if [ "${{ matrix.database }}" != "sqlite" ] && [ "${{ matrix.database }}" != "h2" ]; then
+            bash tools/ci/dump-failure-logs.sh \
+              --container "wheels-${{ matrix.database }}-1" \
+              --service "${{ matrix.database }}" || true
+          fi
 
       - name: Upload test result artifacts
         if: always()
         uses: actions/upload-artifact@v6
         with:
           name: test-results-${{ matrix.cfengine }}-${{ matrix.database }}${{ matrix.suffix }}
-          path: /tmp/test-results/
+          # The startup-body HTML and the Wheels app log are the evidence the
+          # readiness loop needs when a cold start fails (#4714); .engine is the
+          # CI bind mount, so this log survives the container.
+          path: |
+            /tmp/test-results/
+            .engine/**/wheels*.log
+          if-no-files-found: ignore
 
       - name: Upload JUnit XML artifacts
         if: always()
