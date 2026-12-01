@@ -78,7 +78,7 @@ jobs:
       # the same call a maintainer makes by hand. It grants no merge and does
       # not bypass branch protection — the checks still have to pass.
       - name: Approve the bump PR's held workflow runs
-        if: steps.cpr.outputs.pull-request-number != ''
+        if: steps.cpr.outputs.pull-request-number != '' && steps.cpr.outputs.pull-request-number != '0'
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: "auto-bump/rustcfml-${{ env.RUSTCFML_LATEST }}"
@@ -88,9 +88,16 @@ jobs:
           seen=0
           idle=0
           for attempt in $(seq 1 20); do
+            # Only runs whose head repository is THIS repo: a fork PR can name
+            # its branch auto-bump/... too, and its held runs must keep needing
+            # a human. The assignment is captured (not streamed) so a failed
+            # gh api call exits the step instead of looking like "no held runs".
             RUNS=$(gh api --paginate \
               "repos/${GITHUB_REPOSITORY}/actions/runs?branch=${BRANCH}&per_page=100" \
-              --jq '.workflow_runs[] | [.id, .event, (.conclusion // "pending")] | @tsv')
+              | jq -r --arg repo "${GITHUB_REPOSITORY}" \
+                '.workflow_runs[]
+                 | select(.head_repository.full_name == $repo)
+                 | [.id, .event, (.conclusion // "pending")] | @tsv') || exit 1
             HELD=$(printf '%s\n' "$RUNS" | awk -F'\t' '$2 == "pull_request" && $3 == "action_required" {print $1}')
             COUNT=$(printf '%s\n' "$RUNS" | grep -c . || true)
             if [ "$COUNT" -gt "$seen" ]; then
@@ -119,19 +126,33 @@ jobs:
       # are touched. Validation dispatches pass dry_run=true so the existing
       # backlog is left for a human.
       - name: Retire superseded bump PRs
-        if: steps.cpr.outputs.pull-request-number != ''
+        if: steps.cpr.outputs.pull-request-number != '' && steps.cpr.outputs.pull-request-number != '0'
         env:
           GH_TOKEN: ${{ github.token }}
           NEW_PR: ${{ steps.cpr.outputs.pull-request-number }}
           DRY_RUN: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) && 'true' || 'false' }}
         run: |
           set -euo pipefail
+          # create-pull-request reports "0" when it creates/finds no PR; that
+          # would make every bot auto-bump PR look superseded by #0.
+          if ! [[ "${NEW_PR}" =~ ^[0-9]+$ ]] || [ "${NEW_PR}" -le 0 ]; then
+            echo "::error::create-pull-request reported no usable PR number ('${NEW_PR}'); refusing to retire anything."
+            exit 1
+          fi
           echo "New bump PR: #${NEW_PR} (dry-run: ${DRY_RUN})"
           # gh reports the token-authored bot as "app/github-actions" in pr list,
           # while the REST API reports "github-actions[bot]"; accept both. Only
-          # the automation's auto-bump/rustcfml-* PRs are ever closed.
+          # the automation's auto-bump/rustcfml-* PRs are ever closed. The list
+          # is captured (not a process substitution) so a failed gh call fails
+          # the step instead of retiring nothing silently.
+          PRS=$(gh pr list --state open --limit 200 \
+            --json number,headRefName,headRefOid,author,createdAt \
+            --jq '.[]
+              | select(.author.login == "github-actions[bot]" or .author.login == "app/github-actions")
+              | select(.headRefName | startswith("auto-bump/rustcfml-"))
+              | [.number, .headRefName, .createdAt, .headRefOid] | @tsv') || exit 1
           found=0
-          while IFS=$'\t' read -r NUMBER BRANCH CREATED; do
+          while IFS=$'\t' read -r NUMBER BRANCH CREATED HEAD_SHA; do
             [ -n "$NUMBER" ] || continue
             found=1
             [ "$NUMBER" = "$NEW_PR" ] && continue
@@ -139,17 +160,27 @@ jobs:
               echo "would close #${NUMBER} (${BRANCH}, opened ${CREATED}) — superseded by #${NEW_PR}"
               continue
             fi
+            # Re-read at close time: a PR updated after the list was taken must
+            # not be closed on stale data (TOCTOU). Skip on any drift.
+            LIVE=$(gh pr view "$NUMBER" --json state,headRefName,headRefOid,author) || {
+              echo "::warning::could not re-read #${NUMBER}; skipping"
+              continue
+            }
+            LIVE_STATE=$(printf '%s' "$LIVE" | jq -r '.state')
+            LIVE_BRANCH=$(printf '%s' "$LIVE" | jq -r '.headRefName')
+            LIVE_SHA=$(printf '%s' "$LIVE" | jq -r '.headRefOid')
+            LIVE_AUTHOR=$(printf '%s' "$LIVE" | jq -r '.author.login')
+            if [ "$LIVE_STATE" != "OPEN" ] || [ "$LIVE_BRANCH" != "$BRANCH" ] || [ "$LIVE_SHA" != "$HEAD_SHA" ] \
+              || ! [[ "$LIVE_BRANCH" == auto-bump/rustcfml-* ]] \
+              || { [ "$LIVE_AUTHOR" != "github-actions[bot]" ] && [ "$LIVE_AUTHOR" != "app/github-actions" ]; }; then
+              echo "::warning::#${NUMBER} changed since listing (state=${LIVE_STATE} branch=${LIVE_BRANCH} sha=${LIVE_SHA} author=${LIVE_AUTHOR}); skipping"
+              continue
+            fi
             echo "Closing #${NUMBER} (${BRANCH}) — superseded by #${NEW_PR}"
-            gh pr comment "$NUMBER" --body "Superseded by #${NEW_PR}, which pins a newer RustCFML release. Closing so the bump queue does not stack."
-            gh pr close "$NUMBER" --reason "not planned"
-          done < <(
-            gh pr list --state open --limit 200 \
-              --json number,headRefName,author,createdAt \
-              --jq '.[]
-                | select(.author.login == "github-actions[bot]" or .author.login == "app/github-actions")
-                | select(.headRefName | startswith("auto-bump/rustcfml-"))
-                | [.number, .headRefName, .createdAt] | @tsv'
-          )
+            # `gh pr close` has no --reason flag (that is `gh issue close`);
+            # fold the explanation in with -c/--comment.
+            gh pr close "$NUMBER" -c "Superseded by #${NEW_PR}, which pins a newer RustCFML release. Closing so the bump queue does not stack."
+          done <<< "$PRS"
           if [ "$found" -eq 0 ]; then
             echo "No open auto-bump PRs."
           fi
