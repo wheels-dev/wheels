@@ -23,7 +23,7 @@ jobs:
   freshen:
     name: Freshen open bot PRs
     if: vars.WHEELS_BOT_ENABLED == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     env:
       REPO: wheels-dev/wheels
