@@ -52,3 +52,21 @@ In the `development` environment, an error response asked for as
 `Accept: application/json` (or `?format=json`) is that same payload as JSON,
 and `Accept: text/markdown` (or `?format=md`) gets it as Markdown, with the
 error page's status code. Testing and production responses are unchanged.
+
+### Error-email throttling
+
+Production turns `sendEmailOnError` on; configure `errorEmailAddress` (or `errorEmailToAddress`) or no email is sent. To keep a bot scan or a repeating error
+from flooding the inbox, set:
+
+- `errorEmailRateLimit` — most emails for one error fingerprint per window
+  (default `0`, unlimited);
+- `errorEmailGlobalRateLimit` — most error emails across all fingerprints per
+  window (default `0`, unlimited);
+- `errorEmailRateWindowMinutes` — the fixed window in minutes (default `15`).
+
+A fingerprint is the root cause type + message + first application stack frame.
+When a window expires, the next allowed email includes a short count of the
+occurrences suppressed since the last one. These counters live in the
+application scope per server; on a multi-server deployment the caps are per
+node, not global across the fleet.
+

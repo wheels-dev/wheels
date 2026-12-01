@@ -1,0 +1,1 @@
+- Error emails can be throttled per error fingerprint and globally with `errorEmailRateLimit`, `errorEmailRateWindowMinutes`, and `errorEmailGlobalRateLimit`; all defaults remain unlimited (#4694)
