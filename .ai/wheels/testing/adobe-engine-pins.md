@@ -27,12 +27,13 @@ broken — that is how the CF-4234761 replacement-escape change reached users
    (weekly, Mondays 09:00 UTC, also `workflow_dispatch`) resolves the newest
    `2023.x.y+<build>` and `2025.x.y+<build>` from ForgeBox, builds each image at
    that patch with `--build-arg CFENGINE=...`, runs the core SQLite suite, and
-   reports the build it actually started. Its jobs are `continue-on-error` and it
-   is a separate workflow, so a red result cannot fail a PR or the release gate.
-   Every matrix summary links to it. It runs on its schedule and on
-   `workflow_dispatch` only (no `pull_request` trigger: `gh workflow run
-   adobe-patch-watch.yml --ref <branch>` validates edits after merge without
-   spending two Adobe builds on every PR that touches these files). Use
+   reports the build it actually started. The observation jobs are `continue-on-error`; the resolve job is not.
+   It is a separate workflow, so a red result cannot fail a PR or the
+   release gate.
+   Every matrix summary links to it. It runs on its schedule, on
+   `workflow_dispatch`, and on a paths-limited `pull_request` when the observer
+   or its known-bad list changes (so an edit validates itself; ordinary PRs
+   never run it). Use
    `-f engine=adobe2023 -f version=2023.0.26+331018` to recheck one known-bad
    entry against the real registry version. A red *unknown* patch is labelled
    "not a known-bad patch; treat as Adobe-changed-or-Wheels-broke"; a patch in

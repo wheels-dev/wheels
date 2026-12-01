@@ -17,14 +17,18 @@ name: Adobe current-patch watch
 # suppressing the failure (the observation goes red and opens/updates an issue),
 # so an old pin cannot stay explained forever.
 #
-# No pull_request trigger: after merge, `gh workflow run
-# adobe-patch-watch.yml --ref <branch>` validates edits to this file or the
-# known-bad list, without spending two 5-10 minute Adobe builds on every PR that
-# touches them and without putting an unrelated red observer check on such PRs.
+# It also runs on pull_request, but only when THIS workflow or the known-bad
+# list changes: an observer edit must be validated by its own run, and a brand
+# new workflow cannot be dispatched before it exists on the default branch. The
+# paths filter keeps ordinary PRs (and their cost) untouched.
 
 on:
   schedule:
     - cron: '0 9 * * 1'   # Mondays 09:00 UTC
+  pull_request:
+    paths:
+      - .github/workflows/adobe-patch-watch.yml
+      - tools/docker/adobe-patch-known-bad.json
   workflow_dispatch:
     inputs:
       engine:
@@ -57,9 +61,13 @@ jobs:
           import json, os, re, sys, urllib.request
           want = os.environ.get("WANT", "").strip()
           exact = os.environ.get("EXACT", "").strip()
+          if want and want not in ("adobe2023", "adobe2025"):
+              sys.exit(f"::error::engine must be adobe2023, adobe2025, or blank; got '{want}'")
           if exact and not re.fullmatch(r"\d{4}\.\d+\.\d+\+\d+", exact):
               sys.exit(f"::error::version '{exact}' is not a vX.Y.Z+build patch id")
           if exact and not want:
+              sys.exit("::error::version requires engine (adobe2023 or adobe2025)")
+          if exact and want not in ("adobe2023", "adobe2025"):
               sys.exit("::error::version requires engine (adobe2023 or adobe2025)")
           with urllib.request.urlopen("https://forgebox.io/api/v1/entry/adobe/versions?maxRows=200") as r:
               versions = [v["version"] for v in json.load(r)["data"]]
@@ -75,6 +83,10 @@ jobs:
               cand = [v for v in versions if re.fullmatch(major + r"\.\d+\.\d+\+\d+", v)]
               if cand:
                   include.append({"engine": engine, "version": max(cand, key=key)})
+          # A typo or an upstream listing with no usable candidate must be a red
+          # run, not a green job that observed nothing.
+          if not include:
+              sys.exit("::error::resolved no Adobe patch candidates; refusing to run an empty matrix")
           print("matrix=" + json.dumps({"include": include}))
           PY
 
@@ -259,7 +271,8 @@ jobs:
 
           This is either an Adobe patch change or a Wheels break — it is not a current known-bad entry (or that entry's recheck date expired). See \`.ai/wheels/testing/adobe-engine-pins.md\` for the refresh/known-bad process."
           EXISTING=$(gh issue list --label "$LABEL" --state open --limit 100 \
-            --json number,title --jq --arg t "$TITLE" '.[] | select(.title == $t) | .number' | head -1)
+            --json number,title \
+            | jq -r --arg t "$TITLE" '.[] | select(.title == $t) | .number' | head -1)
           if [ -n "$EXISTING" ]; then
             gh issue comment "$EXISTING" --body "$BODY"
             echo "Commented on existing issue #${EXISTING}"
