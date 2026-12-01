@@ -46,6 +46,9 @@ name: CommandBox install smoke (ForgeBox path)
 # with "Invalid slug detected" — the gate is real.
 
 on:
+  # Dispatchable so "is this red on develop too?" is one command:
+  #   gh workflow run commandbox-install-smoke.yml --ref develop
+  workflow_dispatch:
   pull_request:
     branches:
       - develop
@@ -73,12 +76,27 @@ jobs:
     # for ForgeBox publishing (its "Install CommandBox" step), just containerized
     # so the box server boots in the same userland it serves from.
     container:
-      image: ghcr.io/wheels-dev/mirror/ortussolutions/commandbox:latest
+      # Digest-pinned, matching tools/ci/mirror-images.txt and the engine
+      # Dockerfiles. The floating :latest moved to an image whose bundled
+      # CFConfig could not configure the Lucee 8 server home the unpinned app
+      # resolved, turning this leg red for a reason unrelated to Wheels
+      # (#4722). A digest bump is deliberate: update mirror-images.txt (the
+      # existing mirror flow) and this line together; the guard step below
+      # fails if they diverge.
+      image: ghcr.io/wheels-dev/mirror/ortussolutions/commandbox:latest@sha256:1f180edf899d1db7fc906835e20c12ed18a93db2c2c1053ac5cace2f28626da0
     env:
       # Throwaway values for the CI app; not secrets.
       SMOKE_RELOAD_PASSWORD: "wheels-dev"
       # Pin the version the prepare scripts stamp into the artifacts.
       PKG_VERSION: "0.0.0-cismoke"
+      # Pin the ENGINE the leg boots instead of inheriting whatever Lucee the
+      # image/ForgeBox resolves to. CommandBox reads BOX_SERVER_* as server.json
+      # overrides, so this keeps the "boots with zero edits" assertion intact:
+      # the generated app is untouched, the harness names its engine. Without
+      # it the app's cfengine "lucee" resolved to Lucee 8, which the image's
+      # CFConfig cannot configure — a harness change masquerading as a Wheels
+      # failure (#4722). Bump this deliberately with the Lucee support window.
+      BOX_SERVER_APP_CFENGINE: "lucee@7.1.2.195"
     steps:
       # The CommandBox image ships without git, and actions/checkout without git
       # falls back to the REST-API tarball — which honors .gitattributes
@@ -100,6 +118,21 @@ jobs:
         run: |
           test -f tools/build/scripts/prepare-base.sh || {
             echo "::error::tools/ missing from workspace — checkout fell back to the export-ignored tarball again"; exit 1; }
+
+      # One image pin, two places. The Dockerfiles and this job both consume the
+      # GHCR mirror; the mirror list is the source of truth. A drift here is a
+      # deliberate update, not a mystery red leg.
+      - name: Assert the container image digest matches the mirror pin
+        run: |
+          set -e
+          WF_DIGEST=$(grep -oE 'commandbox:latest@sha256:[0-9a-f]{64}' .github/workflows/commandbox-install-smoke.yml | head -1 | sed 's/.*@//')
+          PIN_DIGEST=$(grep -E '^ortussolutions/commandbox:latest@sha256:' tools/ci/mirror-images.txt | head -1 | sed 's/.*@//')
+          echo "workflow: ${WF_DIGEST:-<none>}"
+          echo "mirror:   ${PIN_DIGEST:-<none>}"
+          test -n "$WF_DIGEST" && test -n "$PIN_DIGEST" || {
+            echo "::error::could not read the CommandBox image digest from the workflow or tools/ci/mirror-images.txt"; exit 1; }
+          [ "$WF_DIGEST" = "$PIN_DIGEST" ] || {
+            echo "::error::CommandBox image digest diverged: workflow ${WF_DIGEST} vs mirror-images.txt ${PIN_DIGEST}. Update mirror-images.txt first, then this workflow."; exit 1; }
 
       # curl + jq are the only host tools the probes need; the CommandBox image
       # is Debian-based but minimal. Install defensively (no-op if present).
