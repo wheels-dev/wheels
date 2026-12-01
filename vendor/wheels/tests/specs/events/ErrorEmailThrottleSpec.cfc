@@ -26,6 +26,7 @@ component extends="wheels.WheelsTest" {
 				}
 				StructDelete(application.wheels, "errorEmailThrottle");
 				StructDelete(application.wheels, "$errorEmailThrottleSettingsWarned");
+				StructDelete(application.wheels, "$errorEmailThrottleLockWarned");
 				application.wheels.sendEmailOnError = true;
 				application.wheels.errorEmailAddress = "ops@example.com";
 				application.wheels.errorEmailToAddress = "";
@@ -41,6 +42,7 @@ component extends="wheels.WheelsTest" {
 				}
 				StructDelete(application.wheels, "errorEmailThrottle");
 				StructDelete(application.wheels, "$errorEmailThrottleSettingsWarned");
+				StructDelete(application.wheels, "$errorEmailThrottleLockWarned");
 			});
 
 			it("sends every configured email and creates no state when both caps are 0", () => {
@@ -190,6 +192,74 @@ component extends="wheels.WheelsTest" {
 				var em = mailer();
 				em.$runOnError(exception = sampleException(), eventName = "onError");
 				expect(em.mailCalls).toBe(1);
+			});
+
+			it("rejects a 0-minute window with a warning instead of silently clamping it", () => {
+				var em = mailer();
+				// Approved range is 1..1440; 0 is out of range, not "unlimited".
+				application.wheels.errorEmailRateWindowMinutes = 0;
+				expect(
+					em.$errorEmailWholeSetting(
+						name = "errorEmailRateWindowMinutes",
+						fallback = 15,
+						maximum = 1440,
+						minimum = 1
+					)
+				).toBe(15);
+				expect(StructKeyExists(application.wheels, "$errorEmailThrottleSettingsWarned")).toBeTrue();
+				expect(
+					StructKeyExists(application.wheels.$errorEmailThrottleSettingsWarned, "errorEmailRateWindowMinutes")
+				).toBeTrue("the invalid window must warn once");
+
+				application.wheels.errorEmailRateWindowMinutes = 1;
+				expect(
+					em.$errorEmailWholeSetting(
+						name = "errorEmailRateWindowMinutes",
+						fallback = 15,
+						maximum = 1440,
+						minimum = 1
+					)
+				).toBe(1);
+				application.wheels.errorEmailRateWindowMinutes = 60;
+				expect(
+					em.$errorEmailWholeSetting(
+						name = "errorEmailRateWindowMinutes",
+						fallback = 15,
+						maximum = 1440,
+						minimum = 1
+					)
+				).toBe(60);
+
+				// Integration: the reserve path must use the 1..1440 parse, not the
+				// allow-zero helper followed by a silent clamp.
+				StructDelete(application.wheels, "$errorEmailThrottleSettingsWarned");
+				application.wheels.errorEmailRateWindowMinutes = 0;
+				application.wheels.errorEmailRateLimit = 1;
+				em.$errorEmailThrottleReserve(sampleException());
+				expect(StructKeyExists(application.wheels, "$errorEmailThrottleSettingsWarned")).toBeTrue(
+					"the reserve path must warn for a 0-minute window"
+				);
+				expect(
+					StructKeyExists(application.wheels.$errorEmailThrottleSettingsWarned, "errorEmailRateWindowMinutes")
+				).toBeTrue();
+			});
+
+			it("still accepts 0 for the caps (0 = unlimited)", () => {
+				var em = mailer();
+				application.wheels.errorEmailRateLimit = 0;
+				expect(em.$errorEmailWholeSettingAllowZero("errorEmailRateLimit", 0, 1000)).toBe(0);
+				application.wheels.errorEmailGlobalRateLimit = 0;
+				expect(em.$errorEmailWholeSettingAllowZero("errorEmailGlobalRateLimit", 0, 10000)).toBe(0);
+			});
+
+			it("warns once, not per failure, when the throttle lock is unavailable", () => {
+				var em = mailer();
+				expect(StructKeyExists(application.wheels, "$errorEmailThrottleLockWarned")).toBeFalse();
+				em.$warnErrorEmailThrottleLockFailure();
+				expect(StructKeyExists(application.wheels, "$errorEmailThrottleLockWarned")).toBeTrue();
+				// The second call must take the early return (one warning total).
+				em.$warnErrorEmailThrottleLockFailure();
+				expect(application.wheels.$errorEmailThrottleLockWarned).toBeTrue();
 			});
 
 		});

@@ -102,6 +102,29 @@ component extends="wheels.Global" implements="wheels.interfaces.events.EventHand
 		required numeric fallback,
 		required numeric maximum
 	) {
+		return $errorEmailWholeSetting(
+			name = arguments.name,
+			fallback = arguments.fallback,
+			maximum = arguments.maximum,
+			minimum = 0
+		);
+	}
+
+	/**
+	 * Internal: one error-email throttle setting as a whole number from `minimum`
+	 * to `maximum`, written as plain digits. A ".0" tail is accepted because the
+	 * JobTickEndpoint.$wholeSetting() precedent accepts it for engine doubles
+	 * (that allowance is documented there and deliberately mirrored here).
+	 * Anything else — missing, fractional, signed, exponent notation, an array or
+	 * struct, or out of range — is the fallback, with one warning per setting.
+	 * Never throws: this runs inside onError.
+	 */
+	public numeric function $errorEmailWholeSetting(
+		required string name,
+		required numeric fallback,
+		required numeric maximum,
+		numeric minimum = 0
+	) {
 		local.value = "";
 		try {
 			if (StructKeyExists(application, "wheels") && StructKeyExists(application.wheels, arguments.name)) {
@@ -114,7 +137,7 @@ component extends="wheels.Global" implements="wheels.interfaces.events.EventHand
 			local.text = Trim(ToString(local.value));
 			if (ReFind("^[0-9]+(\.0+)?$", local.text)) {
 				local.number = Val(ListFirst(local.text, "."));
-				if (local.number >= 0 && local.number <= arguments.maximum) {
+				if (local.number >= arguments.minimum && local.number <= arguments.maximum) {
 					local.valid = true;
 				}
 			}
@@ -132,7 +155,7 @@ component extends="wheels.Global" implements="wheels.interfaces.events.EventHand
 				WriteLog(
 					file = "wheels",
 					type = "warning",
-					text = "Wheels: #arguments.name# must be a whole number from 0 to #arguments.maximum#; using the default #arguments.fallback# for error-email throttling."
+					text = "Wheels: #arguments.name# must be a whole number from #arguments.minimum# to #arguments.maximum#; using the default #arguments.fallback# for error-email throttling."
 				);
 			}
 		} catch (any e) {
@@ -240,6 +263,28 @@ component extends="wheels.Global" implements="wheels.interfaces.events.EventHand
 	}
 
 	/**
+	 * Internal: warn once per application that the throttle lock was unavailable.
+	 * Fail-open is deliberate, but a missing lock on every error must not write a
+	 * log line per error — that is the flood this feature exists to prevent,
+	 * moved into the log. Mirrors $legacyDebugIpBlockWarned (settings.cfm).
+	 * Best-effort: never throws.
+	 */
+	public void function $warnErrorEmailThrottleLockFailure() {
+		try {
+			if (StructKeyExists(application.wheels, "$errorEmailThrottleLockWarned")) {
+				return;
+			}
+			application.wheels["$errorEmailThrottleLockWarned"] = true;
+			WriteLog(
+				file = "wheels",
+				type = "warning",
+				text = "Wheels: the error-email throttle lock was not available; sending error emails unthrottled (fail-open). This warning is logged once per application start."
+			);
+		} catch (any e) {
+		}
+	}
+
+	/**
 	 * Internal: decides whether this error email may be sent and, when one is
 	 * allowed after suppressions, returns the numbers-only summary paragraph.
 	 * Fails open: with both caps 0 it never touches state, and a lock failure is
@@ -248,10 +293,14 @@ component extends="wheels.Global" implements="wheels.interfaces.events.EventHand
 	public struct function $errorEmailThrottleReserve(required any exception) {
 		local.perCap = $errorEmailWholeSettingAllowZero(name = "errorEmailRateLimit", fallback = 0, maximum = 1000);
 		local.globalCap = $errorEmailWholeSettingAllowZero(name = "errorEmailGlobalRateLimit", fallback = 0, maximum = 10000);
-		local.window = $errorEmailWholeSettingAllowZero(name = "errorEmailRateWindowMinutes", fallback = 15, maximum = 1440);
-		if (local.window < 1) {
-			local.window = 15;
-		}
+		// Approved range is 1..1440: 0 is out of range and falls back with one
+		// warning (the helper logs it), never a silent clamp.
+		local.window = $errorEmailWholeSetting(
+			name = "errorEmailRateWindowMinutes",
+			fallback = 15,
+			maximum = 1440,
+			minimum = 1
+		);
 		if (local.perCap == 0 && local.globalCap == 0) {
 			return {allowed = true, summary = ""};
 		}
@@ -267,14 +316,7 @@ component extends="wheels.Global" implements="wheels.interfaces.events.EventHand
 				);
 			}
 		} catch (any e) {
-			try {
-				WriteLog(
-					file = "wheels",
-					type = "warning",
-					text = "Wheels: the error-email throttle lock was not available; sending this error email unthrottled (fail-open)."
-				);
-			} catch (any inner) {
-			}
+			$warnErrorEmailThrottleLockFailure();
 			return {allowed = true, summary = ""};
 		}
 		return local.result;
