@@ -3,10 +3,10 @@
 The compatibility matrix does **not** track Adobe's latest patch by itself. Each
 Adobe image is built from a pinned `cfengine` in two places:
 
-| image | `ARG CFENGINE` default (Dockerfile) | `server.json` `app.cfengine` | last refreshed |
+| image | `ARG CFENGINE` default (Dockerfile) | `server.json` `app.cfengine` | last reviewed |
 |---|---|---|---|
-| `tools/docker/adobe2023` | `adobe@2023.0.11+330706` | same | 2026-11-30 |
-| `tools/docker/adobe2025` | `adobe@2025.0.06+331564` | same | 2026-11-30 |
+| `tools/docker/adobe2023` | `adobe@2023.0.11+330706` | same | 2026-11-30 (unchanged; coverage PR only) |
+| `tools/docker/adobe2025` | `adobe@2025.0.06+331564` | same | 2026-11-30 (unchanged; coverage PR only) |
 
 Both are wired to the same value; changing one without the other is a bug.
 `tools/docker/adobe-patch-known-bad.json` records patches that the observational
@@ -29,15 +29,23 @@ broken — that is how the CF-4234761 replacement-escape change reached users
    that patch with `--build-arg CFENGINE=...`, runs the core SQLite suite, and
    reports the build it actually started. Its jobs are `continue-on-error` and it
    is a separate workflow, so a red result cannot fail a PR or the release gate.
-   Every matrix summary links to it. A red *unknown* patch is labelled
+   Every matrix summary links to it. It runs on its schedule and on
+   `workflow_dispatch` only (no `pull_request` trigger: `gh workflow run
+   adobe-patch-watch.yml --ref <branch>` validates edits after merge without
+   spending two Adobe builds on every PR that touches these files). Use
+   `-f engine=adobe2023 -f version=2023.0.26+331018` to recheck one known-bad
+   entry against the real registry version. A red *unknown* patch is labelled
    "not a known-bad patch; treat as Adobe-changed-or-Wheels-broke"; a patch in
    `adobe-patch-known-bad.json` reports `KNOWN-BAD (recheck <date>)` and stays
    non-blocking.
 
 ## Refresh policy (do not let a pin age again)
 
-Run this on the **first business day of each month** (and whenever Adobe ships a
-security update):
+**Owner:** the release manager (currently `@bpamiri`) runs this on the **first
+business day of each month**, and whenever Adobe ships a security update. If a
+month is missed, the weekly observer's expired-known-bad path fails and
+opens/updates an `adobe-patch-watch` issue — a missed rotation is visible, not
+silent.
 
 1. Resolve the newest patch for each major:
    ```bash
@@ -68,6 +76,11 @@ security update):
 |---|---|---|---|
 | adobe2023 | `2023.0.26+331018` | `GET /wheels/core/tests?db=sqlite&format=json` → HTTP 500 at `vendor/wheels/model/sql.cfm` (`Wheels.UnbindableWhereValue` path). Instrumented stage-1 log on an image rebuilt at this patch: input `username='<masked literal>'` → `stage1=[username1?8]` instead of `username=?`. The same instrumentation on the pinned u11 build returns `username=?`. | 2026-12-15 |
 | adobe2025 | `2025.0.14+332029` | Same suite failure at the same `sql.cfm` path on an image rebuilt at this patch. | 2026-12-15 |
+
+A `recheck` date is a deadline, not a note: once it passes, the observer stops
+treating the entry as known-bad (the job goes red and files/updates an issue)
+instead of suppressing the failure forever. A green run that still has a
+known-bad entry logs a warning to remove the stale entry.
 
 This is a **Wheels/Adobe-patch incompatibility, not an Adobe outage**: the
 masked-where `ReReplace(..., "\1?\8", "all")` path in
