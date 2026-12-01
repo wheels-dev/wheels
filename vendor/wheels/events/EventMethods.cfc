@@ -242,7 +242,14 @@ component extends="wheels.Global" implements="wheels.interfaces.events.EventHand
 			if (Len(local.normalized)) {
 				local.file = GetFileFromPath(local.normalized);
 				if (!Len(local.file)) {
-					local.file = local.normalized;
+					// GetFileFromPath can return "" on Windows for a normalized path
+					// (e.g. a trailing separator or a drive-relative form). Fall back
+					// to the last path segment, never the full path: a deployment root
+					// in the fingerprint would split the same failure across installs.
+					local.file = ListLast(local.normalized, "/");
+				}
+				if (!Len(local.file)) {
+					local.file = "no-frame";
 				}
 			}
 			local.line = local.use.line;
@@ -275,11 +282,22 @@ component extends="wheels.Global" implements="wheels.interfaces.events.EventHand
 				return;
 			}
 			application.wheels["$errorEmailThrottleLockWarned"] = true;
-			WriteLog(
-				file = "wheels",
-				type = "warning",
+			$errorEmailThrottleLogWarning(
 				text = "Wheels: the error-email throttle lock was not available; sending error emails unthrottled (fail-open). This warning is logged once per application start."
 			);
+		} catch (any e) {
+		}
+	}
+
+	/**
+	 * Internal seam for the lock warning: the spec replaces this method with a
+	 * counter, so the "one warning per application, not one per error" contract
+	 * is actually observed rather than inferred from the flag. Production writes
+	 * one wheels.log warning; the try/catch keeps logging failures harmless.
+	 */
+	public void function $errorEmailThrottleLogWarning(required string text) {
+		try {
+			WriteLog(file = "wheels", type = "warning", text = arguments.text);
 		} catch (any e) {
 		}
 	}
