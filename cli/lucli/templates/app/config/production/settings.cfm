@@ -6,4 +6,8 @@
 // Error emails (sendEmailOnError is on in production) go only to an address
 // you configure; with none set, no error email is sent. Example:
 // set(errorEmailAddress = "ops@example.com");
+// Optional error-email throttling (caps default to 0 = unlimited):
+// set(errorEmailRateLimit = 3);           // per error fingerprint, per window
+// set(errorEmailGlobalRateLimit = 30);    // all error emails, per window
+// set(errorEmailRateWindowMinutes = 15);  // fixed window, 1..1440
 </cfscript>

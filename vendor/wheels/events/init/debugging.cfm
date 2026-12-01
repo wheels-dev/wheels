@@ -14,6 +14,11 @@
 		application.$wheels.errorEmailToAddress = "";
 		application.$wheels.errorEmailFromAddress = "";
 		application.$wheels.includeErrorInEmailSubject = true;
+		// Error-email throttling. 0 = unlimited/current behaviour; with both caps
+		// 0 the throttle is bypassed entirely. Opt in via the caps, not a switch.
+		application.$wheels.errorEmailRateLimit = 0;
+		application.$wheels.errorEmailRateWindowMinutes = 15;
+		application.$wheels.errorEmailGlobalRateLimit = 0;
 		// No default recipient. Error emails carry request and session data, so
 		// the address must come from configuration, never from the request.
 		application.$wheels.errorEmailAddress = "";

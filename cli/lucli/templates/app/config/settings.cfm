@@ -29,6 +29,10 @@
 	// Error emails: production turns sendEmailOnError on, but they go only to
 	// an address you configure. With none set, no error email is sent.
 	// set(errorEmailAddress=env("WHEELS_ERROR_EMAIL", ""));
+	// Optional error-email throttling (both caps default to 0 = unlimited):
+	// set(errorEmailRateLimit=3);           // per error fingerprint, per window
+	// set(errorEmailGlobalRateLimit=30);    // all error emails, per window
+	// set(errorEmailRateWindowMinutes=15);  // fixed window, 1..1440
 
 	/*
 		Canonical base URL for absolute links, redirects and emails. When set, its

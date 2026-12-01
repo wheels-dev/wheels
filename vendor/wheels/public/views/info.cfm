@@ -62,6 +62,9 @@ settings = [
 			// 'errorEmailServer' // Check this
 			'errorEmailAddress',
 			'errorEmailSubject',
+			'errorEmailRateLimit',
+			'errorEmailRateWindowMinutes',
+			'errorEmailGlobalRateLimit',
 			'excludeFromErrorEmail',
 			'sendEmailOnError',
 			'showErrorInformation'

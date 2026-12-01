@@ -51,6 +51,13 @@ component extends="wheels.Global" implements="wheels.interfaces.events.EventHand
 			$warnNoErrorEmailRecipient();
 			return;
 		}
+		// Throttle after the recipient check (no state for an unconfigured app)
+		// and before building/sending. With both caps 0 this returns
+		// allowed=true without reading or creating any state.
+		local.throttle = $errorEmailThrottleReserve(arguments.exception);
+		if (!local.throttle.allowed) {
+			return;
+		}
 		if (Len(local.args.from) && Len(local.args.to)) {
 			if (StructKeyExists(application.wheels, "errorEmailServer") && Len(application.wheels.errorEmailServer)) {
 				local.args.server = application.wheels.errorEmailServer;
@@ -70,12 +77,370 @@ component extends="wheels.Global" implements="wheels.interfaces.events.EventHand
 				$template = "/wheels/events/onerror/cfmlerror.cfm",
 				exception = arguments.exception
 			);
+			if (Len(local.throttle.summary)) {
+				local.args.tagContent = local.throttle.summary & local.args.tagContent;
+			}
 			StructDelete(local.args, "layouts", false);
 			StructDelete(local.args, "detectMultiPart", false);
 			try {
 				$mail(argumentCollection = local.args);
 			} catch (any e) {
 			}
+		}
+	}
+
+	/**
+	 * Internal: one error-email throttle setting as a whole number from 0 to
+	 * `maximum`, written as plain digits (an engine double may carry a ".0" tail).
+	 * Anything else — missing, fractional, signed, exponent notation, an array or
+	 * struct, or out of range — is the fallback; 0 is a valid value (unlimited).
+	 * Mirrors JobTickEndpoint.$wholeSetting(), but lives here because onError must
+	 * never throw: the one warning is best-effort and the fallback is always used.
+	 */
+	public numeric function $errorEmailWholeSettingAllowZero(
+		required string name,
+		required numeric fallback,
+		required numeric maximum
+	) {
+		return $errorEmailWholeSetting(
+			name = arguments.name,
+			fallback = arguments.fallback,
+			maximum = arguments.maximum,
+			minimum = 0
+		);
+	}
+
+	/**
+	 * Internal: one error-email throttle setting as a whole number from `minimum`
+	 * to `maximum`, written as plain digits. A ".0" tail is accepted because the
+	 * JobTickEndpoint.$wholeSetting() precedent accepts it for engine doubles
+	 * (that allowance is documented there and deliberately mirrored here).
+	 * Anything else — missing, fractional, signed, exponent notation, an array or
+	 * struct, or out of range — is the fallback, with one warning per setting.
+	 * Never throws: this runs inside onError.
+	 */
+	public numeric function $errorEmailWholeSetting(
+		required string name,
+		required numeric fallback,
+		required numeric maximum,
+		numeric minimum = 0
+	) {
+		local.value = "";
+		try {
+			if (StructKeyExists(application, "wheels") && StructKeyExists(application.wheels, arguments.name)) {
+				local.value = application.wheels[arguments.name];
+			}
+		} catch (any e) {
+		}
+		local.valid = false;
+		if (IsSimpleValue(local.value)) {
+			local.text = Trim(ToString(local.value));
+			if (ReFind("^[0-9]+(\.0+)?$", local.text)) {
+				local.number = Val(ListFirst(local.text, "."));
+				if (local.number >= arguments.minimum && local.number <= arguments.maximum) {
+					local.valid = true;
+				}
+			}
+		}
+		if (local.valid) {
+			return local.number;
+		}
+		// Best-effort single warning per setting per application; never throw.
+		try {
+			if (!StructKeyExists(application.wheels, "$errorEmailThrottleSettingsWarned")) {
+				application.wheels["$errorEmailThrottleSettingsWarned"] = {};
+			}
+			if (!StructKeyExists(application.wheels.$errorEmailThrottleSettingsWarned, arguments.name)) {
+				application.wheels.$errorEmailThrottleSettingsWarned[arguments.name] = true;
+				WriteLog(
+					file = "wheels",
+					type = "warning",
+					text = "Wheels: #arguments.name# must be a whole number from #arguments.minimum# to #arguments.maximum#; using the default #arguments.fallback# for error-email throttling."
+				);
+			}
+		} catch (any e) {
+		}
+		return arguments.fallback;
+	}
+
+	/**
+	 * Internal: the defensive part of fingerprinting — root-cause type/message and
+	 * the tagContext frames, from either the root cause or the outer exception.
+	 * Every field is optional on some engine; this must never throw.
+	 */
+	public struct function $errorEmailRootDetails(required any exception) {
+		local.details = {type = "Application", message = "", frames = []};
+		try {
+			local.root = {};
+			if (StructKeyExists(arguments.exception, "rootCause") && IsStruct(arguments.exception.rootCause)) {
+				local.root = arguments.exception.rootCause;
+			}
+			if (StructKeyExists(local.root, "type") && IsSimpleValue(local.root.type) && Len(Trim(ToString(local.root.type)))) {
+				local.details.type = ToString(local.root.type);
+			} else if (StructKeyExists(arguments.exception, "type") && IsSimpleValue(arguments.exception.type) && Len(Trim(ToString(arguments.exception.type)))) {
+				local.details.type = ToString(arguments.exception.type);
+			}
+			if (StructKeyExists(local.root, "message") && IsSimpleValue(local.root.message)) {
+				local.details.message = ToString(local.root.message);
+			} else if (StructKeyExists(arguments.exception, "message") && IsSimpleValue(arguments.exception.message)) {
+				local.details.message = ToString(arguments.exception.message);
+			}
+			if (StructKeyExists(local.root, "tagContext") && IsArray(local.root.tagContext)) {
+				local.details.frames = local.root.tagContext;
+			} else if (StructKeyExists(arguments.exception, "tagContext") && IsArray(arguments.exception.tagContext)) {
+				local.details.frames = arguments.exception.tagContext;
+			} else if (StructKeyExists(local.root, "tagContext") && IsStruct(local.root.tagContext)) {
+				local.details.frames = [local.root.tagContext];
+			} else if (StructKeyExists(arguments.exception, "tagContext") && IsStruct(arguments.exception.tagContext)) {
+				local.details.frames = [arguments.exception.tagContext];
+			}
+		} catch (any e) {
+		}
+		return local.details;
+	}
+
+	/**
+	 * Internal: first application frame as {file, line}. Framework frames under
+	 * vendor/wheels are skipped; with no app frame the first frame is used, and
+	 * with no frames at all the file is "no-frame". Defensive on every shape.
+	 */
+	public struct function $errorEmailApplicationFrame(required array frames) {
+		local.first = {};
+		local.firstApplication = {};
+		try {
+			for (local.frame in arguments.frames) {
+				if (!IsStruct(local.frame)) {
+					continue;
+				}
+				local.path = "";
+				if (StructKeyExists(local.frame, "template") && IsSimpleValue(local.frame.template) && Len(Trim(ToString(local.frame.template)))) {
+					local.path = ToString(local.frame.template);
+				} else if (StructKeyExists(local.frame, "file") && IsSimpleValue(local.frame.file)) {
+					local.path = ToString(local.frame.file);
+				}
+				local.line = 0;
+				if (StructKeyExists(local.frame, "line") && IsNumeric(local.frame.line)) {
+					local.line = Int(Val(local.frame.line));
+				}
+				local.candidate = {path = local.path, line = local.line};
+				if (StructIsEmpty(local.first)) {
+					local.first = local.candidate;
+				}
+				local.normalized = Replace(local.path, "\", "/", "all");
+				if (!FindNoCase("/vendor/wheels/", "/" & local.normalized & "/")) {
+					local.firstApplication = local.candidate;
+					break;
+				}
+			}
+		} catch (any e) {
+		}
+		local.use = StructIsEmpty(local.firstApplication) ? local.first : local.firstApplication;
+		local.file = "no-frame";
+		local.line = 0;
+		if (!StructIsEmpty(local.use)) {
+			local.normalized = Replace(local.use.path, "\", "/", "all");
+			if (Len(local.normalized)) {
+				local.file = GetFileFromPath(local.normalized);
+				if (!Len(local.file)) {
+					local.file = local.normalized;
+				}
+			}
+			local.line = local.use.line;
+		}
+		return {file = local.file, line = local.line};
+	}
+
+	/**
+	 * Internal: SHA-256 fingerprint of an exception's root cause — type, message
+	 * (first 1000 chars) and the first application stack frame's file basename and
+	 * line. Only the hash is stored in application state.
+	 */
+	public string function $errorEmailFingerprint(required any exception) {
+		local.details = $errorEmailRootDetails(arguments.exception);
+		local.frame = $errorEmailApplicationFrame(local.details.frames);
+		local.canonical = LCase(Trim(local.details.type)) & "|" & LCase(Trim(Left(local.details.message, 1000))) & "|" & LCase(Trim(local.frame.file)) & ":" & local.frame.line;
+		return Hash(local.canonical, "SHA-256", "utf-8");
+	}
+
+	/**
+	 * Internal: warn once per application that the throttle lock was unavailable.
+	 * Fail-open is deliberate, but a missing lock on every error must not write a
+	 * log line per error — that is the flood this feature exists to prevent,
+	 * moved into the log. Mirrors $legacyDebugIpBlockWarned (settings.cfm).
+	 * Best-effort: never throws.
+	 */
+	public void function $warnErrorEmailThrottleLockFailure() {
+		try {
+			if (StructKeyExists(application.wheels, "$errorEmailThrottleLockWarned")) {
+				return;
+			}
+			application.wheels["$errorEmailThrottleLockWarned"] = true;
+			WriteLog(
+				file = "wheels",
+				type = "warning",
+				text = "Wheels: the error-email throttle lock was not available; sending error emails unthrottled (fail-open). This warning is logged once per application start."
+			);
+		} catch (any e) {
+		}
+	}
+
+	/**
+	 * Internal: decides whether this error email may be sent and, when one is
+	 * allowed after suppressions, returns the numbers-only summary paragraph.
+	 * Fails open: with both caps 0 it never touches state, and a lock failure is
+	 * logged and treated as allowed (a throttling failure must not lose an error).
+	 */
+	public struct function $errorEmailThrottleReserve(required any exception) {
+		local.perCap = $errorEmailWholeSettingAllowZero(name = "errorEmailRateLimit", fallback = 0, maximum = 1000);
+		local.globalCap = $errorEmailWholeSettingAllowZero(name = "errorEmailGlobalRateLimit", fallback = 0, maximum = 10000);
+		// Approved range is 1..1440: 0 is out of range and falls back with one
+		// warning (the helper logs it), never a silent clamp.
+		local.window = $errorEmailWholeSetting(
+			name = "errorEmailRateWindowMinutes",
+			fallback = 15,
+			maximum = 1440,
+			minimum = 1
+		);
+		if (local.perCap == 0 && local.globalCap == 0) {
+			return {allowed = true, summary = ""};
+		}
+		local.hash = $errorEmailFingerprint(arguments.exception);
+		local.result = {allowed = true, summary = ""};
+		try {
+			lock name="wheels.errorEmailThrottle.#application.applicationName#" type="exclusive" timeout="5" {
+				local.result = $errorEmailThrottleUnderLock(
+					hash = local.hash,
+					perCap = local.perCap,
+					globalCap = local.globalCap,
+					window = local.window
+				);
+			}
+		} catch (any e) {
+			$warnErrorEmailThrottleLockFailure();
+			return {allowed = true, summary = ""};
+		}
+		return local.result;
+	}
+
+	/**
+	 * Internal: the locked half of $errorEmailThrottleReserve. Fixed window; a
+	 * rolled window keeps `suppressed` until an allowed email reports it, so the
+	 * next send still summarises everything suppressed since the previous one.
+	 * State is capped at 512 fingerprints (expired, unsuppressed entries pruned
+	 * first, then the oldest windowStart evicted).
+	 */
+	public struct function $errorEmailThrottleUnderLock(
+		required string hash,
+		required numeric perCap,
+		required numeric globalCap,
+		required numeric window
+	) {
+		if (!StructKeyExists(application.wheels, "errorEmailThrottle") || !IsStruct(application.wheels.errorEmailThrottle)) {
+			application.wheels["errorEmailThrottle"] = {
+				global = {windowStart = Now(), count = 0, suppressed = 0},
+				fingerprints = {}
+			};
+		}
+		local.state = application.wheels.errorEmailThrottle;
+		local.now = Now();
+		if (DateDiff("n", local.state.global.windowStart, local.now) >= arguments.window) {
+			local.state.global.windowStart = local.now;
+			local.state.global.count = 0;
+		}
+		if (!StructKeyExists(local.state.fingerprints, arguments.hash)) {
+			local.state.fingerprints[arguments.hash] = {windowStart = local.now, count = 0, suppressed = 0};
+		}
+		local.fingerprint = local.state.fingerprints[arguments.hash];
+		if (DateDiff("n", local.fingerprint.windowStart, local.now) >= arguments.window) {
+			local.fingerprint.windowStart = local.now;
+			local.fingerprint.count = 0;
+		}
+
+		local.allowed = true;
+		if (arguments.perCap > 0 && local.fingerprint.count >= arguments.perCap) {
+			local.allowed = false;
+		}
+		if (arguments.globalCap > 0 && local.state.global.count >= arguments.globalCap) {
+			local.allowed = false;
+		}
+
+		if (!local.allowed) {
+			local.fingerprint.suppressed = local.fingerprint.suppressed + 1;
+			local.state.global.suppressed = local.state.global.suppressed + 1;
+			$errorEmailThrottlePrune(state = local.state, window = arguments.window, now = local.now);
+			return {allowed = false, summary = ""};
+		}
+
+		local.fingerprintSuppressed = local.fingerprint.suppressed;
+		local.globalSuppressed = local.state.global.suppressed;
+		local.fingerprint.count = local.fingerprint.count + 1;
+		local.state.global.count = local.state.global.count + 1;
+		local.fingerprint.suppressed = 0;
+		local.state.global.suppressed = 0;
+		$errorEmailThrottlePrune(state = local.state, window = arguments.window, now = local.now);
+		return {
+			allowed = true,
+			summary = $errorEmailThrottleSummary(
+				fingerprintSuppressed = local.fingerprintSuppressed,
+				globalSuppressed = local.globalSuppressed,
+				window = arguments.window
+			)
+		};
+	}
+
+	/**
+	 * Internal: the numbers-only summary paragraph; no exception text. Empty when
+	 * nothing was suppressed since the previous allowed email.
+	 */
+	public string function $errorEmailThrottleSummary(
+		required numeric fingerprintSuppressed,
+		required numeric globalSuppressed,
+		required numeric window
+	) {
+		local.minutes = arguments.window;
+		if (arguments.fingerprintSuppressed > 0 && arguments.globalSuppressed > 0) {
+			return "<p><strong>Wheels:</strong> #arguments.fingerprintSuppressed# occurrence(s) of this error and #arguments.globalSuppressed# error email(s) were suppressed in the last #local.minutes# minute(s).</p>";
+		}
+		if (arguments.fingerprintSuppressed > 0) {
+			return "<p><strong>Wheels:</strong> #arguments.fingerprintSuppressed# occurrence(s) of this error were suppressed in the last #local.minutes# minute(s).</p>";
+		}
+		if (arguments.globalSuppressed > 0) {
+			return "<p><strong>Wheels:</strong> #arguments.globalSuppressed# error email(s) were suppressed in the last #local.minutes# minute(s).</p>";
+		}
+		return "";
+	}
+
+	/**
+	 * Internal: bound the throttle state to 512 fingerprints. Expired entries with
+	 * nothing suppressed are dropped first; if that is not enough, the oldest
+	 * windowStart goes. Hashes are 64 characters and values are small, so the cap
+	 * keeps a bot hitting unique paths from growing state without limit.
+	 */
+	public void function $errorEmailThrottlePrune(required struct state, required numeric window, required any now) {
+		local.max = 512;
+		if (StructCount(arguments.state.fingerprints) <= local.max) {
+			return;
+		}
+		for (local.key in StructKeyArray(arguments.state.fingerprints)) {
+			local.entry = arguments.state.fingerprints[local.key];
+			if (local.entry.suppressed == 0 && DateDiff("n", local.entry.windowStart, arguments.now) >= arguments.window) {
+				StructDelete(arguments.state.fingerprints, local.key);
+			}
+		}
+		while (StructCount(arguments.state.fingerprints) > local.max) {
+			local.oldestKey = "";
+			local.oldest = "";
+			for (local.key in StructKeyArray(arguments.state.fingerprints)) {
+				local.entry = arguments.state.fingerprints[local.key];
+				if (!Len(local.oldestKey) || DateCompare(local.entry.windowStart, local.oldest) < 0) {
+					local.oldestKey = local.key;
+					local.oldest = local.entry.windowStart;
+				}
+			}
+			if (!Len(local.oldestKey)) {
+				break;
+			}
+			StructDelete(arguments.state.fingerprints, local.oldestKey);
 		}
 	}
 
