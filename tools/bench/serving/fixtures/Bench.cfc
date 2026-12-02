@@ -10,8 +10,13 @@ component extends="Controller" {
 		renderText("seeded");
 	}
 	function list() {
-		local.rows = model("BenchItem").findAll(order="id", maxRows=20, page=1);
-		renderText(SerializeJSON({items=local.rows, count=local.rows.recordCount}));
+		// Same contract as bench-plain.cfm: 20 rows + one detail row, two queries.
+		// No page= argument, so Wheels does not take the pagination branch (COUNT +
+		// ids + rows); pagination is deliberately not part of this measurement.
+		local.rows = model("BenchItem").findAll(order="id", maxRows=20);
+		local.d = model("BenchItem").findByKey(1);
+		local.detail = {id=local.d.id, name=local.d.name, body=local.d.body};
+		renderText(SerializeJSON({items=local.rows, detail=local.detail}));
 	}
 	function detail() {
 		local.row = model("BenchItem").findByKey(params.id ?: (params.key ?: 1));
@@ -19,7 +24,7 @@ component extends="Controller" {
 	}
 	function profile() {
 		local.t0 = GetTickCount();
-		local.rows = model("BenchItem").findAll(order="id", maxRows=20, page=1);
+		local.rows = model("BenchItem").findAll(order="id", maxRows=20);
 		local.t1 = GetTickCount();
 		local.row = model("BenchItem").findByKey(1);
 		local.t2 = GetTickCount();

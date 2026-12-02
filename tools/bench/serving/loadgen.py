@@ -1,4 +1,6 @@
 import sys,time,json,urllib.request,concurrent.futures,psutil
+# cpu_pct below is process-relative: JVM user+system CPU seconds / wall seconds,
+# i.e. percent of ONE core (100 = one saturated core), not a host-wide percentage.
 url=sys.argv[1]; rps=float(sys.argv[2]); dur=float(sys.argv[3]); workers=int(sys.argv[4]); pid=int(sys.argv[5])
 n=int(rps*dur); lat=[]; err=0; p=psutil.Process(pid); c0=p.cpu_times(); start=time.time()
 def one(_):
