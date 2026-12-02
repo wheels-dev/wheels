@@ -5,6 +5,14 @@ This is **not** the full §6 protocol: 1-vCPU cgroup isolation, k6, the
 20-minute ramp, the 5-minute steady profile, and the RustCFML serving leg are
 parked behind this fix. This document replaces the earlier pilot numbers.
 
+## Inherited from wheels-221
+
+The full protocol was previously marked not executed because it requires
+1-vCPU/4-GiB container isolation, k6, the 20-minute ramp and 5-minute steady
+profiles, and a RustCFML SQLite leg — roughly 4–6 hours and a Linux 1-vCPU
+run. That status is unchanged by this harness fix; it is parked as its own row.
+This document exists so the parked run does not start from unequal legs.
+
 ## What was wrong in the earlier pilot
 
 The two legs did different work:
