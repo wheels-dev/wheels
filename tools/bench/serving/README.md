@@ -20,6 +20,20 @@ Changing either side's row count, fields or query count breaks comparability.
 
 This is a benchmark, not a test. It is not wired into CI.
 
+## Environment (required)
+
+Before measuring, set **production** mode in the scratch app's
+`config/environment.cfm`:
+
+```cfm
+set(environment = "production");
+```
+
+The demo app ships `development`. Development adds `$debugPoint`
+instrumentation and `$checkArguments` validation to the **Wheels leg only**, so
+following the fixtures in the checked-in mode measures a different, asymmetric
+workload and will not reproduce the recorded numbers.
+
 ## Fixtures
 
 `fixtures/` contains the demo-app additions used for the pilot:
