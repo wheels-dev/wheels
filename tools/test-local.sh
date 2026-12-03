@@ -493,10 +493,10 @@ stage_sqlite_driver() {
   [ "$STAGING_ALLOWED" = "true" ] || return 1
   [ -n "$1" ] && [ -d "$lib" ] || return 1
   ls "$lib"/sqlite-jdbc*.jar 1>/dev/null 2>&1 && return 1
-  echo "Downloading SQLite JDBC driver into Lucee Express $1..."
+  echo "Staging SQLite JDBC driver from the vendored tree into Lucee Express $1..."
   if ! bash "$PROJECT_ROOT/tools/ci/fetch-sqlite-jdbc.sh" "$lib/sqlite-jdbc-${SQLITE_JDBC_VERSION}.jar" \
     "$SQLITE_JDBC_VERSION" "$SQLITE_JDBC_SHA256"; then
-    echo "::warning::Could not download the SQLite JDBC driver into $lib" >&2
+    echo "::warning::Could not stage the SQLite JDBC driver into $lib" >&2
     return 2
   fi
   return 0

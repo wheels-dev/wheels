@@ -4,6 +4,11 @@ on:
   push:
     branches:
       - develop
+  # Dispatchable so the diagnostic fast-test job can be run on a branch (e.g.
+  # "is the SQLite JDBC staging red on develop too?"). The release-publishing
+  # build and the API deploy stay push-only: a dispatch must never publish a
+  # snapshot or redeploy the API from an arbitrary branch.
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -253,6 +258,7 @@ jobs:
   #############################################
   build:
     needs: fast-test
+    if: github.event_name == 'push'
     uses: ./.github/workflows/release.yml
     secrets:
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
@@ -279,6 +285,7 @@ jobs:
   # version on api.wheels.dev tracks the current framework state.
   deploy-api-snapshot:
     needs: fast-test
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
