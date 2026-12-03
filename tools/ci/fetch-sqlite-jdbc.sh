@@ -10,11 +10,11 @@
 # from the upstream release, rather than reintroducing a silent download.
 #
 # Version note: two versions are intentional. 3.50.3.0 is the framework/Docker
-# CI driver. 3.49.1.0 is what the LuCLI runtime ships (cli/lucli/resources/
-# extensions/sqlite) and what the Lucee extension is built from
-# (tools/lucee-extensions/sqlite/src); those two 3.49.1.0 files are differently
-# packaged and have different SHA-256s, so callers pass the version and hash they
-# need. Reconciling them is a deliberate CLI/extension decision, not a cleanup.
+# CI driver. The CLI-staged 3.49.1.x extension (cli/lucli/resources/extensions/
+# sqlite) and the Lucee extension source (tools/lucee-extensions/sqlite/src) are
+# differently packaged and have different SHA-256s, so callers pass the version
+# and hash they need. Reconciling them is a deliberate CLI/extension decision,
+# not a cleanup; the exact hashes live in the callers below.
 #
 # Every candidate is verified against the expected SHA-256 before it is copied,
 # and the destination is verified again, so a corrupted or wrong jar still fails
