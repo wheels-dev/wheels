@@ -42,7 +42,10 @@ Both legs now return:
 - 20 list rows + 1 detail row, identical field names; verified by requesting
   both endpoints and parsing the JSON (20 rows / 20 rows, same three columns,
   same detail fields).
-- **Two SQL statements per request on both legs** (20-row list + detail).
+- **Two SQL statements per request on both legs** (20-row list + detail). The
+  count is read from the two call sites; no SQL logger/statement counter was
+  captured (not cheap in this harness), so it is code-path verified, not
+  observed in a query log.
 - Pagination is deliberately **not** measured; `page=` was removed from the
   Wheels leg. This is a documented scope decision, not a hidden difference.
 
@@ -96,6 +99,12 @@ Prior-table corrections: the old plain-leg p99 median should have been **21.9**
 have been **49.8** (the old doc printed 49.9). This re-run supersedes both; no
 old cell is carried forward.
 
+The plain control moved ~2× between the pilot and corrected sessions (median
+p50 3.5 → 7.6 ms, CPU/req 4.28 → 8.27) even though its SQL work is unchanged.
+**Absolute values are therefore not comparable between the two documents; only
+within-run comparisons are valid.** The retained evidence is the within-run
+CPU/req separation in the corrected run (12.59–16.56 vs 7.53–8.66).
+
 ## What is robust
 
 - **CPU per request** separates cleanly: Wheels 12.59–16.56 ms/req vs plain
@@ -115,10 +124,17 @@ DB / engine+CFC dispatch / routing+DI / ORM hydration / view-rendering split is
 
 ## RustCFML
 
-The pilot's exact failure stands: app root 200, `/bench/list` 500
-`Wheels.DataSourceNotFound` on the H2 datasource, `bench-plain.cfm` 404. A
-SQLite attempt is part of the parked full-protocol row, not this harness fix;
-no narrowed app was substituted.
+The pilot's H2 failure was `500 Wheels.DataSourceNotFound` on `/bench/list`
+because H2 needs a JVM datasource broker. A follow-up SQLite attempt (same app,
+`dataSourceName="wheelstestdb_sqlite"`) made the **Wheels endpoint work on
+RustCFML v0.751.0**: `/bench/list` returned 200 with the 20-row + detail
+contract. The plain-CFML baseline is still unavailable: `/bench-plain.cfm`,
+`/bench-plain/`, and `/bench-plain/index.cfm` all returned 404 with
+`Wheels.ViewNotFound`, because RustCFML's router does not serve standalone
+`.cfm` files or directory indexes. So RustCFML can run the Wheels leg, but the
+without-Wheels baseline — and therefore the engine-vs-framework split on
+RustCFML — is not measurable with this harness. This does not change any pilot
+number.
 
 ## Conclusion
 
