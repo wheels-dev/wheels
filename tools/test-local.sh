@@ -486,17 +486,18 @@ pinned_lucee_version() {
        }' "$1" 2>/dev/null
 }
 
-# Returns 0 when it put the driver into Lucee Express <version>, 1 when that
-# version is not installed yet or already has a driver, 2 when the download failed.
+# Returns 0 when the driver is present AND verified in Lucee Express <version>,
+# 1 when that version is not installed yet, 2 when staging/verification failed.
+# An existing file is not trusted: the fetcher re-verifies the vendored source
+# and atomically replaces the destination (issue #4730 review).
 stage_sqlite_driver() {
   local lib="$EXPRESS_ROOT/$1/lib/ext"
   [ "$STAGING_ALLOWED" = "true" ] || return 1
   [ -n "$1" ] && [ -d "$lib" ] || return 1
-  ls "$lib"/sqlite-jdbc*.jar 1>/dev/null 2>&1 && return 1
-  echo "Downloading SQLite JDBC driver into Lucee Express $1..."
+  echo "Verifying/staging SQLite JDBC driver from the vendored tree into Lucee Express $1..."
   if ! bash "$PROJECT_ROOT/tools/ci/fetch-sqlite-jdbc.sh" "$lib/sqlite-jdbc-${SQLITE_JDBC_VERSION}.jar" \
     "$SQLITE_JDBC_VERSION" "$SQLITE_JDBC_SHA256"; then
-    echo "::warning::Could not download the SQLite JDBC driver into $lib" >&2
+    echo "::warning::Could not stage the SQLite JDBC driver into $lib" >&2
     return 2
   fi
   return 0
