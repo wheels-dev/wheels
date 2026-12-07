@@ -643,10 +643,15 @@
 		}
 		// Include the cfzip tag only now: wheels.Global is compiled at application
 		// start, and compiling a cfzip tag there requires Adobe's optional zip
-		// package (issue #4732).
-		variables.$zipArgs = local.args;
-		include "/wheels/global/zip.cfm";
-		StructDelete(variables, "$zipArgs");
+		// package (issue #4732). Arguments travel only through this call's local
+		// scope — application.wo is an app-scoped singleton, so variables. state
+		// would be shared across requests (and could be cleared by another one).
+		// The finally guarantees nothing is left behind if the include throws.
+		try {
+			include "/wheels/global/zip.cfm";
+		} finally {
+			StructDelete(local, "args");
+		}
 	}
 
 	/**
@@ -724,18 +729,17 @@
 	public array function $zipEntryNames(required string zipFile) {
 		local.names = [];
 		if ($engineAdapter().isRustCFML()) {
-			// JVM-free engine: no java.util.zip — the native cfzip list lives in the
-			// lazily included global/zip.cfm so this file compiles without the tag.
-			variables.$zipListFile = arguments.zipFile;
-			include "/wheels/global/zip.cfm";
-			StructDelete(variables, "$zipListFile");
-			if (StructKeyExists(variables, "$zipListResult") && IsQuery(variables.$zipListResult)) {
-				for (local.row in variables.$zipListResult) {
-					ArrayAppend(local.names, local.row.name);
-				}
-				StructDelete(variables, "$zipListResult");
+			// JVM-free engine: no java.util.zip — the native cfzip list lives in a
+			// separate lazily included template, selected by include target rather
+			// than by ambient state, so it cannot be silently skipped.
+			local.zipFile = arguments.zipFile;
+			local.zipNames = [];
+			try {
+				include "/wheels/global/zip-list.cfm";
+				return local.zipNames;
+			} finally {
+				StructDelete(local, "zipFile");
 			}
-			return local.names;
 		}
 		// JVM engines (Lucee/Adobe/BoxLang): java.util.zip.ZipFile is
 		// uniform and does not depend on how each engine exposes the cfzip
