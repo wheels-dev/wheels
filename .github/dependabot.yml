@@ -1,0 +1,53 @@
+# Dependabot configuration for the Wheels repository.
+#
+# Without this file Dependabot falls back to defaults inferred from the
+# dependency graph. That is how the 2026-12-07 security-update job for
+# `fast-xml-parser` was pointed at /web — a pnpm workspace — with no explicit
+# npm ecosystem entry, and its updater failed at the lockfile/update step
+# (see PR #4735). Declaring each manifest root here makes the directories and
+# ecosystems explicit instead of inferred.
+#
+# The /web tree is a pnpm workspace: web/pnpm-workspace.yaml, a single
+# web/pnpm-lock.yaml, and web/package.json's `"packageManager": "pnpm@10.23.0"`.
+# Dependabot's npm ecosystem supports pnpm (v7+) and reads that lockfile; do not
+# add a package-lock.json there.
+version: 2
+updates:
+  # web/ — pnpm workspace (Astro sites and the shared packages)
+  - package-ecosystem: "npm"
+    directory: "/web"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "web"
+
+  # Repository root — npm (docs tooling / root package.json)
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    labels:
+      - "dependencies"
+
+  # tools/docker/testui — npm (the test UI)
+  - package-ecosystem: "npm"
+    directory: "/tools/docker/testui"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 3
+    labels:
+      - "dependencies"
+      - "testui"
+
+  # Workflow actions
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    labels:
+      - "dependencies"
+      - "github-actions"
