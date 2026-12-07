@@ -641,7 +641,12 @@
 		for (local.key in arguments) {
 			local.args[local.key] = arguments[local.key];
 		}
-		cfzip(attributeCollection = "#local.args#");
+		// Include the cfzip tag only now: wheels.Global is compiled at application
+		// start, and compiling a cfzip tag there requires Adobe's optional zip
+		// package (issue #4732).
+		variables.$zipArgs = local.args;
+		include "/wheels/global/zip.cfm";
+		StructDelete(variables, "$zipArgs");
 	}
 
 	/**
@@ -719,18 +724,16 @@
 	public array function $zipEntryNames(required string zipFile) {
 		local.names = [];
 		if ($engineAdapter().isRustCFML()) {
-			// JVM-free engine: no java.util.zip — use the native cfzip list
-			// action (script-callable there). Normalize the name-variable and
-			// direct-return variants the same way the engine-agnostic paths do.
-			local.listResult = cfzip(action = "list", file = arguments.zipFile, name = "local.zipListResult");
-			if (!IsQuery(local.listResult) && IsDefined("local.zipListResult") && IsQuery(local.zipListResult)) {
-				local.listResult = local.zipListResult;
-			}
-			if (!IsQuery(local.listResult)) {
-				return local.names;
-			}
-			for (local.row in local.listResult) {
-				ArrayAppend(local.names, local.row.name);
+			// JVM-free engine: no java.util.zip — the native cfzip list lives in the
+			// lazily included global/zip.cfm so this file compiles without the tag.
+			variables.$zipListFile = arguments.zipFile;
+			include "/wheels/global/zip.cfm";
+			StructDelete(variables, "$zipListFile");
+			if (StructKeyExists(variables, "$zipListResult") && IsQuery(variables.$zipListResult)) {
+				for (local.row in variables.$zipListResult) {
+					ArrayAppend(local.names, local.row.name);
+				}
+				StructDelete(variables, "$zipListResult");
 			}
 			return local.names;
 		}
