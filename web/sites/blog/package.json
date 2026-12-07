@@ -13,7 +13,7 @@
 		"test": "vitest run --passWithNoTests"
 	},
 	"dependencies": {
-		"@astrojs/rss": "^4.0.19",
+		"@astrojs/rss": "^4.0.20",
 		"@astrojs/sitemap": "^3.7.2",
 		"@wheels-dev/ui": "workspace:*",
 		"astro": "^7.4.7"
