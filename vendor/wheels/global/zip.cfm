@@ -13,11 +13,17 @@
 	lazily keeps plugin-free starts independent of the package; a real zip
 	operation without it still fails loudly here.
 
-	$zip() sets variables.$zipArgs (prepared cfzip attribute struct) or, for the
-	JVM-free RustCFML list path, variables.$zipListFile. It removes them after.
+	$zip() sets variables.$zipArgs (prepared cfzip attribute struct); the
+	JVM-free RustCFML list path sets variables.$zipListFile. Both are removed
+	after the call.
 --->
-<cfif StructKeyExists(variables, "$zipListFile")>
-	<cfzip action="list" file="#variables.$zipListFile#" name="variables.$zipListResult">
-<cfelse>
-	<cfzip attributeCollection="#variables.$zipArgs#">
-</cfif>
+<cfscript>
+	if (StructKeyExists(variables, "$zipListFile")) {
+		variables.$zipListResult = cfzip(action = "list", file = variables.$zipListFile, name = "local.zipListResult");
+		if (!IsQuery(variables.$zipListResult) && IsDefined("local.zipListResult") && IsQuery(local.zipListResult)) {
+			variables.$zipListResult = local.zipListResult;
+		}
+	} else if (StructKeyExists(variables, "$zipArgs")) {
+		cfzip(attributeCollection = "#variables.$zipArgs#");
+	}
+</cfscript>
