@@ -527,14 +527,13 @@ if phase 3 "Server boot + sqlite-jdbc shim (formula simulation)"; then
     # 2 = the download failed.
     stage_sqlite_driver() {
         [ -d "$LUCEE_LIB" ] || return 1
-        if ls "$LUCEE_LIB"/sqlite-jdbc*.jar 1>/dev/null 2>&1; then
-            pass "sqlite-jdbc already present in $LUCEE_LIB"
-            return 0
-        fi
-        echo "  Downloading sqlite-jdbc-${SQLITE_JDBC_VERSION}.jar -> $LUCEE_LIB/"
+        # Always re-run the fetcher: an existing file is not proof it is the
+        # right jar (issue #4730 review). It verifies the vendored source and
+        # atomically replaces the destination.
+        echo "  Verifying/staging sqlite-jdbc-${SQLITE_JDBC_VERSION}.jar -> $LUCEE_LIB/"
         if bash "$PROJECT_ROOT/tools/ci/fetch-sqlite-jdbc.sh" "$LUCEE_LIB/sqlite-jdbc-${SQLITE_JDBC_VERSION}.jar" \
             "$SQLITE_JDBC_VERSION" "$SQLITE_JDBC_SHA256"; then
-            pass "sqlite-jdbc-${SQLITE_JDBC_VERSION}.jar dropped into $LUCEE_LIB"
+            pass "sqlite-jdbc-${SQLITE_JDBC_VERSION}.jar verified in $LUCEE_LIB"
             return 0
         fi
         rm -f "$LUCEE_LIB/sqlite-jdbc-${SQLITE_JDBC_VERSION}.jar"

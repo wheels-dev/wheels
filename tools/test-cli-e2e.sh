@@ -506,10 +506,13 @@ sleep 1
 
 # Ensure SQLite JDBC driver is available
 LUCEE_LIB=$(find ~/.lucli/express -path "*/lib/ext" -type d 2>/dev/null | head -1)
-if [ -n "$LUCEE_LIB" ] && ! ls "$LUCEE_LIB"/sqlite-jdbc*.jar 1>/dev/null 2>&1; then
-    echo "  Staging SQLite JDBC driver from the vendored tree..."
+if [ -n "$LUCEE_LIB" ]; then
+    echo "  Verifying/staging SQLite JDBC driver from the vendored tree..."
+    # Always re-run the fetcher; an existing file is not proof it is the right
+    # jar (issue #4730 review).
     bash "$PROJECT_ROOT/tools/ci/fetch-sqlite-jdbc.sh" "$LUCEE_LIB/sqlite-jdbc-3.49.1.0.jar" \
-      3.49.1.0 5c8609d2ca341deb8c6f71778974b5ba4995c7d32d7c7c89d9392a3e72c39291
+      3.49.1.0 5c8609d2ca341deb8c6f71778974b5ba4995c7d32d7c7c89d9392a3e72c39291 \
+      || { echo "::error::Could not verify/stage the SQLite JDBC driver in $LUCEE_LIB" >&2; exit 1; }
 fi
 
 echo "  Starting LuCLI server on port $PORT..."

@@ -16,9 +16,12 @@
 # and hash they need. Reconciling them is a deliberate CLI/extension decision,
 # not a cleanup; the exact hashes live in the callers below.
 #
-# Every candidate is verified against the expected SHA-256 before it is copied,
-# and the destination is verified again, so a corrupted or wrong jar still fails
-# loudly.
+# The destination is never written directly: the jar is copied to a temporary
+# file in the destination directory, verified against the expected SHA-256
+# there, and only then renamed into place. A failure removes the temporary file
+# AND any previously existing destination, so no caller can later mistake a
+# stale or partial jar for a verified one. (Callers must still not treat "a file
+# exists" as proof; they re-run this script instead.)
 #
 # Usage: bash tools/ci/fetch-sqlite-jdbc.sh [output-path [version sha256]]
 #   output-path defaults to /tmp/sqlite-jdbc.jar. Without a version, it uses the
@@ -68,7 +71,10 @@ CHECKED=""
 for candidate in "${CANDIDATES[@]}"; do
   [ -f "$candidate" ] || continue
   CHECKED="${CHECKED}${CHECKED:+, }${candidate#"$REPO_ROOT/"}"
-  actual="$(sha256_of "$candidate")"
+  if ! actual="$(sha256_of "$candidate" 2>/dev/null)"; then
+    echo "Vendored candidate ${candidate} is unreadable; continuing." >&2
+    continue
+  fi
   if [ "$actual" = "$SHA256" ]; then
     SRC="$candidate"
     break
@@ -76,7 +82,15 @@ for candidate in "${CANDIDATES[@]}"; do
   echo "Vendored candidate ${candidate} has sha256 ${actual}, expected ${SHA256}; continuing." >&2
 done
 
+# A failed verification must never leave anything a caller could mistake for a
+# good jar: remove the destination as well as the temporary file. (A stale file
+# that callers skip because it exists is the failure mode this prevents.)
+discard_destination() {
+  rm -f "$OUT" 2>/dev/null || true
+}
+
 if [ -z "$SRC" ]; then
+  discard_destination
   echo "::error::No vendored sqlite-jdbc ${VERSION} with sha256 ${SHA256} found under tools/docker/lib, tools/docker/adobe*/lib, cli/lucli/resources/extensions/sqlite, or tools/lucee-extensions/sqlite/src. Vendor the jar (and its upstream SHA-256) instead of downloading it at build time." >&2
   if [ -n "$CHECKED" ]; then
     echo "Candidates checked: ${CHECKED}" >&2
@@ -84,13 +98,55 @@ if [ -z "$SRC" ]; then
   exit 1
 fi
 
-mkdir -p "$(dirname "$OUT")"
-if [ "$SRC" != "$OUT" ]; then
-  cp "$SRC" "$OUT"
+OUT_DIR="$(dirname "$OUT")"
+mkdir -p "$OUT_DIR"
+
+# Nothing is written to $OUT directly. The staged file lives in the same
+# directory so the final mv is an atomic rename on one filesystem.
+if [ "$SRC" = "$OUT" ]; then
+  # The caller asked for the vendored file itself; it was just verified above.
+  echo "sqlite-jdbc ${VERSION} already in place and verified (sha256 ${SHA256}): ${OUT}"
+  exit 0
 fi
-actual="$(sha256_of "$OUT")"
+
+STAGE="$(mktemp "${OUT}.verify.XXXXXX")" || {
+  discard_destination
+  echo "::error::Could not create a staging file next to ${OUT}; refusing to leave an unverified jar there." >&2
+  exit 1
+}
+cleanup_stage() {
+  rm -f "$STAGE" 2>/dev/null || true
+}
+trap cleanup_stage EXIT
+trap 'cleanup_stage; exit 143' TERM INT
+
+if ! cp "$SRC" "$STAGE"; then
+  cleanup_stage
+  discard_destination
+  echo "::error::Could not copy sqlite-jdbc ${VERSION} from ${SRC} to the staging file next to ${OUT}; destination cleared." >&2
+  exit 1
+fi
+
+actual="$(sha256_of "$STAGE" 2>/dev/null || true)"
 if [ "$actual" != "$SHA256" ]; then
-  echo "::error::Copied sqlite-jdbc ${VERSION} to ${OUT} but its sha256 is ${actual}, expected ${SHA256}" >&2
+  cleanup_stage
+  discard_destination
+  echo "::error::Staged sqlite-jdbc ${VERSION} has sha256 ${actual}, expected ${SHA256}; destination ${OUT} cleared." >&2
+  exit 1
+fi
+
+if ! mv -f "$STAGE" "$OUT"; then
+  cleanup_stage
+  discard_destination
+  echo "::error::Could not move the verified sqlite-jdbc ${VERSION} into ${OUT}; destination cleared." >&2
+  exit 1
+fi
+trap - EXIT
+
+actual="$(sha256_of "$OUT" 2>/dev/null || true)"
+if [ "$actual" != "$SHA256" ]; then
+  discard_destination
+  echo "::error::sqlite-jdbc ${VERSION} at ${OUT} has sha256 ${actual} after the move, expected ${SHA256}; destination cleared." >&2
   exit 1
 fi
 echo "sqlite-jdbc ${VERSION} resolved from the tree and verified (sha256 ${SHA256}): ${SRC} -> ${OUT}"
