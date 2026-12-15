@@ -1,0 +1,1 @@
+- Fixed an intermittent Adobe ColdFusion startup failure (`ModuleNotAvailableException: The zip package is not installed.`) by moving the `cfzip` tag out of `global/tags.cfm` — which is compiled into `wheels.Global` at application start — into a lazily included `global/zip.cfm`. Plugin-free applications no longer need Adobe's optional zip CF package to boot.
