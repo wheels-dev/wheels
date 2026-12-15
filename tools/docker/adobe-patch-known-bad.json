@@ -3,17 +3,29 @@
   "adobe2023": {
     "2023.0.26+331018": {
       "status": "known-bad",
-      "recheck": "2026-12-15",
+      "recheck": "2027-01-14",
       "reason": "Wheels' where-clause masking is corrupted on Adobe CF 2023 u26: `ReReplace(..., \"\\1?\\8\", \"all\")` in vendor/wheels/model/sql.cfm:1438 returns `username1?8` for a masked `username='...'` condition instead of `username=?`, so the where parser throws Wheels.UnbindableWhereValue.",
-      "evidence": "Local adobe2023 image rebuilt with adobe@2023.0.26+331018 (server.json + Dockerfile ARG), sqlite; GET /wheels/core/tests?db=sqlite&format=json -> HTTP 500 at vendor/wheels/model/sql.cfm:1548 (Wheels.UnbindableWhereValue path). Instrumented stage-1 log: input=[username='<sentinel>746f6e7970'] stage1=[username1?8]. The same instrumentation on the pinned u11 build returns username=?."
+      "evidence": "Rechecked 2026-12-15 via adobe-patch-watch dispatch run 49662031019 (adobe@2023.0.26+331018): still red \u2014 engine never became ready (no result.json); the masked-where 500 path persists. Original local evidence: image rebuilt at adobe@2023.0.26+331018 (server.json + Dockerfile ARG), sqlite; GET /wheels/core/tests?db=sqlite&format=json -> HTTP 500 at vendor/wheels/model/sql.cfm:1548 (Wheels.UnbindableWhereValue path). Instrumented stage-1 log: input=[username='<sentinel>746f6e7970'] stage1=[username1?8]. The same instrumentation on the pinned u11 build returns username=?."
+    },
+    "2023.0.27+331060": {
+      "status": "known-bad",
+      "recheck": "2027-01-14",
+      "reason": "Not the u26 masked-where bug: ReReplace backreferences work on u27 (masking probe returns username='?<sentinel>...'?, not username1?8) and the suite runs instead of 500. Two different Adobe CF 2023 u27 changes break the suite: (1) ReFind/ReMatch/ReMatchNoCase return no match for inputs above ~64KB (64,000 chars matches; 100,000 returns 0/empty), failing GuidesLinkSpec (scans the 634KB cli/lucli/Module.cfc) and onerrorSpec (renders a 1MB error page); (2) inside a function with a parameter named request, bare `request.x =` writes the built-in request scope while IsDefined('request.x')/StructKeyExists(request,...) resolve to arguments.request \u2014 the forms disagree, so TenantResolver's tenant set/cleanup logic fails (TenantResolverSpec, MiddlewareHardenerShouldSpec, MultiTenantIntegrationSpec).",
+      "evidence": "Watcher run 49479528657 (2026-12-15, commit 752a3d1f3): Suite HTTP status: 417, pass=7411 fail=6 error=4 (417 = TestBox expectation-failed body; not a harness/readiness failure). Reproduced locally on an image rebuilt with adobe@2023.0.27+331060 (clean engine volume): GET /wheels/core/tests?db=sqlite&format=json -> HTTP 417, 7414 pass / 6 fail / 4 error \u2014 same failing specs (TenantResolverSpec, MiddlewareHardenerShouldSpec, MultiTenantIntegrationSpec, onerrorSpec, GuidesLinkSpec). Regex probe on u27: ReFind/ReMatch('needle', RepeatString('a',100000)&'needle') = 0/0, while 64,000 = 64001/1. Request-scope probe on u27: a method setOnBare(required struct request) that assigns request.wheels.tenant leaves built-in request defined (IsDefined from the caller = yes) but returns IsDefined('request.wheels.tenant')=false and arguments.request has no wheels; TenantResolver's handler sees neither."
     }
   },
   "adobe2025": {
     "2025.0.14+332029": {
       "status": "known-bad",
-      "recheck": "2026-12-15",
+      "recheck": "2027-01-14",
       "reason": "Same masked-where corruption as adobe2023 u26 on Adobe CF 2025 u14.",
-      "evidence": "Local adobe2025 image rebuilt with adobe@2025.0.14+332029; GET /wheels/core/tests?db=sqlite&format=json -> HTTP 500 at vendor/wheels/model/sql.cfm:1548 (Wheels.UnbindableWhereValue path)."
+      "evidence": "Rechecked 2026-12-15 via adobe-patch-watch dispatch run 49662053253 (adobe@2025.0.14+332029): still red \u2014 engine never became ready (no result.json); masked-where 500 path persists. Original local evidence: image rebuilt at adobe@2025.0.14+332029; GET /wheels/core/tests?db=sqlite&format=json -> HTTP 500 at vendor/wheels/model/sql.cfm:1548 (Wheels.UnbindableWhereValue path)."
+    },
+    "2025.0.15+332116": {
+      "status": "known-bad",
+      "recheck": "2027-01-14",
+      "reason": "Not the masked-where bug: the engine boots and GET / returns 200, but Adobe CF 2025 u15's CFML compiler does not terminate on vendor/wheels/tests/specs/model/crudSpec.cfc (parser error-recovery/backtracking loop in FunctionParameters/lambdasDefinition), so the suite request never returns and the watcher's 900s curl gets HTTP 000.",
+      "evidence": "Watcher run 49479528657 (2026-12-15): Suite HTTP status: 000, Result UNPARSEABLE (no result.json artifact), Engine build 2025.0.15+332116, readiness passed. Reproduced locally on an image rebuilt with adobe@2025.0.15+332116 (clean engine volume): GET / -> 200; GET /wheels/core/tests?db=sqlite&format=json still unanswered after >30 min with container CPU ~100%; jstack of XNIO-1 task-2 shows coldfusion.compiler.cfml40 frames (jj_scan_token / generateParseException inside FunctionParameters/lambdasDefinition), and /proc/7/fd lists vendor/wheels/tests/specs/crudSpec.cfc (model/crudSpec.cfc) open. Reproduced twice on fresh container restarts; a single-bundle request for parallelRunnerSpec completed in 5s once its compiled class was cached, so the stall is the compiler on crudSpec, not the harness."
     }
   }
 }

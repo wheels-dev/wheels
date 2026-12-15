@@ -71,12 +71,14 @@ silent.
 5. Dispatch `adobe-patch-watch.yml` for the engine you bumped and confirm the
    summary names the new build.
 
-### Current known-bad (2026-11-30)
+### Current known-bad (2026-12-15)
 
 | engine | patch | evidence | recheck |
 |---|---|---|---|
-| adobe2023 | `2023.0.26+331018` | `GET /wheels/core/tests?db=sqlite&format=json` → HTTP 500 at `vendor/wheels/model/sql.cfm` (`Wheels.UnbindableWhereValue` path). Instrumented stage-1 log on an image rebuilt at this patch: input `username='<masked literal>'` → `stage1=[username1?8]` instead of `username=?`. The same instrumentation on the pinned u11 build returns `username=?`. | 2026-12-15 |
-| adobe2025 | `2025.0.14+332029` | Same suite failure at the same `sql.cfm` path on an image rebuilt at this patch. | 2026-12-15 |
+| adobe2023 | `2023.0.26+331018` | `GET /wheels/core/tests?db=sqlite&format=json` → HTTP 500 at `vendor/wheels/model/sql.cfm` (`Wheels.UnbindableWhereValue` path). Instrumented stage-1 log on an image rebuilt at this patch: input `username='<masked literal>'` → `stage1=[username1?8]` instead of `username=?`. The same instrumentation on the pinned u11 build returns `username=?`. Rechecked 2026-12-15 (watcher dispatch 49662031019): still red (engine never ready). | 2027-01-14 |
+| adobe2023 | `2023.0.27+331060` | **Different from u26** — masked-where backreferences work on u27, and the suite runs instead of 500. Two u27 behavior changes break it: (1) `ReFind`/`ReMatch`/`ReMatchNoCase` return no match above ~64KB (64,000 chars matches; 100,000 returns 0); (2) in a function with a `request` parameter, bare `request.x =` writes the built-in scope while `IsDefined`/`StructKeyExists` see `arguments.request`, breaking `TenantResolver`. Watcher run 49479528657: HTTP 417, 7411 pass/6 fail/4 error; reproduced locally on a rebuilt u27 image (7414/6/4, same specs). | 2027-01-14 |
+| adobe2025 | `2025.0.14+332029` | Same masked-where suite failure at the same `sql.cfm` path on an image rebuilt at this patch. Rechecked 2026-12-15 (watcher dispatch 49662053253): still red (engine never ready). | 2027-01-14 |
+| adobe2025 | `2025.0.15+332116` | **Different from u14** — engine boots and `/` returns 200, but Adobe CF 2025 u15's compiler does not terminate on `vendor/wheels/tests/specs/model/crudSpec.cfc` (parser loop in `FunctionParameters`/`lambdasDefinition`, 100% CPU), so the suite request never returns and the watcher's 900s curl reports HTTP 000 (no result.json). Watcher run 49479528657; reproduced locally twice (jstack + open-file evidence). | 2027-01-14 |
 
 A `recheck` date is a deadline, not a note: once it passes, the observer stops
 treating the entry as known-bad (the job goes red and files/updates an issue)
@@ -85,6 +87,24 @@ known-bad entry logs a warning to remove the stale entry.
 
 This is a **Wheels/Adobe-patch incompatibility, not an Adobe outage**: the
 masked-where `ReReplace(..., "\1?\8", "all")` path in
-`vendor/wheels/model/sql.cfm` produces a corrupted element on these patches, so
+`vendor/wheels/model/sql.cfm` produces a corrupted element on u26/u14, so
 the where parser rejects it. Users on those patches hit it; the gating matrix
 cannot see it because its images predate the change.
+
+**Can Wheels support the current patches?** Not yet, and the four entries above
+are not one bug:
+
+- **u26/u14 (masked-where)** — a Wheels-side workaround is feasible: replace the
+  `ReReplace(..., "\1?\8", "all")` masking step in `sql.cfm` with an
+  engine-neutral character walk (same shape as the #4646 `\u` fix). Follow-up
+  fix row.
+- **u27** — two separate Adobe changes need Wheels workarounds: avoid regex
+  `ReFind`/`ReMatch` on inputs over ~64KB (use `FindNoCase` or slice first; the
+  failing uses are in test code, `GuidesLinkSpec` and `onerrorSpec`), and stop
+  relying on the ambiguous `request` token in `TenantResolver` (direct member
+  access instead of `IsDefined`/`StructKeyExists` for this scope). Follow-up fix
+  rows; the request-scope change is the one that affects applications.
+- **u15** — the CFML compiler does not terminate on valid code in
+  `crudSpec.cfc`; that is Adobe's compiler, not a Wheels runtime path. A rewrite
+  of the triggering construct may unblock the suite, but apps writing the same
+  construct can hang too, so it should go to Adobe.
