@@ -86,7 +86,9 @@ wheels test --core --shards 8 --shard 3 --shard-weights
 `--shards` is 1..64, `--shard` is 1..shards, and `--shard-weights` requires
 `--shards > 1` (it sends `shardWeightsFile=1`). Invalid combinations fail
 before the HTTP request. Weights are only consulted when the file transport is
-requested; generate it from a full run's `bundleStats.totalDuration`.
+requested. `wheels test --write-shard-weights` writes the file from the bundle
+durations the CLI records after every run (see "Last-run file" below); it runs
+no specs.
 
 CI matrix example (each job must have its own app instance and database):
 
@@ -124,9 +126,11 @@ lower). The spec pins these numbers.
 
 ## CI composition
 
-1. Generate/refresh the weights file from a full run's `bundleStats.totalDuration`
-   (the current full-suite run is the source of truth; PMX and CounterPro keep
-   these per repo).
+1. Generate/refresh the weights file from a full run: `wheels test` records
+   every bundle's `bundleStats.totalDuration`, then `wheels test
+   --write-shard-weights` writes `tests/shard-weights.json` (the current
+   full-suite run is the source of truth; PMX and CounterPro keep these per
+   repo).
 2. Each shard job gets its **own app instance and database** — never point two
    parallel shards at one database. Then run either:
    `wheels test --shards $SHARD_COUNT --shard $SHARD_INDEX --shard-weights`
@@ -177,3 +181,67 @@ Before enabling full-suite sharding for an app:
    make parallel requests safe against one shared database.
 4. Do not claim wall-clock wins until a green sharded run matches the unsharded
    result set.
+
+## Bundle selection (`--failed`, `--failed-first`)
+
+Both runners also accept an explicit bundle list, validated and applied by
+`wheels.wheelstest.BundleSelection` (unit specs:
+`vendor/wheels/tests/specs/internal/bundleSelectionSpec.cfc`; wiring pinned by
+`specs/dispatch/RunnerBundleSelectionContractSpec.cfc`), for the same reason
+`ShardRequest` exists: one component, so the core and app runners cannot drift.
+
+```text
+GET /wheels/app/tests?format=json&onlyBundles=tests.specs.models.UserSpec,tests.specs.models.PostSpec
+GET /wheels/app/tests?format=json&firstBundles=tests.specs.models.UserSpec
+GET /wheels/app/tests?format=json&bundleSelectionFile=1   # tests/.wheelstest/bundle-selection.json: {"only": [...], "first": [...]}
+```
+
+- `onlyBundles` — run only these bundles of the discovered scope.
+- `firstBundles` — run these first, then the rest (an ordering hint: a name that
+  is not discovered is ignored).
+- `bundleSelectionFile` — literal `1`/`true` only; the fixed, size-capped
+  (131072 bytes) file carries lists too long for the request line. Not combined
+  with the inline lists.
+
+Every name must pass the runner's directory allowlist (the pattern it hands to
+`TestDirectoryResolver.resolveScope()`), and only bundles the runner discovered
+in its allowlisted `directory=` scope can be selected, so the lists never widen
+what a runner compiles. The inline lists are capped together at 6000 characters,
+measured as a worst-case encoded length (every non-alphanumeric character counts
+three) because engines disagree on what `URLEncodedFormat()` escapes. Invalid
+input returns HTTP 400 `{"success":false,"error":"Invalid bundle selection","detail":"..."}`.
+An `onlyBundles` list in which no bundle exists is a 400 too (never a green run
+of zero bundles), with the requested names in `bundlesNotFound`. When only some
+are missing, the run proceeds, the payload carries `bundlesNotFound` and a
+warning, and `bundlesSelected` counts what ran.
+
+Order inside a runner request: discover and sort, `select()` (onlyBundles),
+shard partition, `prioritize()` (firstBundles), `testBox.setBundles()`. Bundles
+run in array order, so `--failed-first` is one request and one report.
+
+### Last-run file
+
+The CLI (`cli/lucli/services/TestRunHistory.cfc`) writes
+`tests/.wheelstest/last-run.json` after every run that returned a report: per
+bundle (keyed by `bundleStats[].path`, the dotted component path, which equals
+`name` unless the spec declares a displayName) `status`
+(`passed`/`failed`/`errored`), `duration` in seconds and `ranAt`. A run merges
+into the file; a filtered, sharded or `--failed` run updates only what it ran. A
+complete run of a scope also drops recorded bundles under that scope that did
+not run and whose spec file is gone, and any run drops the names the runner
+returned in `bundlesNotFound`. Writing is best effort (one-line warning).
+
+- `wheels test --failed` sends the recorded failed/errored bundles of the scope
+  as `onlyBundles`. No file: typed error, non-zero exit. No recorded failure:
+  notice, exit 0, nothing runs. It refuses `--shards > 1`, refuses a project
+  whose `vendor/wheels` has no `BundleSelection.cfc`, and fails the run when the
+  report holds more bundles than were requested (a runner that ignored the
+  parameter).
+- `wheels test --failed-first` sends them as `firstBundles`.
+- `wheels test --write-shard-weights` writes `tests/shard-weights.json` from the
+  recorded durations (sorted keys; previous weights are kept for bundles with no
+  recorded run whose spec file still exists).
+
+`$countSpecsFailedToLoad()` subtracts `bundlesDiscovered - bundlesSelected` from
+the disk-vs-loaded delta, so a `--failed` or sharded run is not reported as
+specs that failed to load.
