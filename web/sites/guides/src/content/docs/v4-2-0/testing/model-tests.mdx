@@ -243,7 +243,7 @@ component extends="wheels.WheelsTest" {
 
 ## Test isolation
 
-WheelsTest does not wrap each `it` in a transaction. The database state carries across specs within a run. Two mechanisms keep things predictable:
+By default WheelsTest does not wrap each `it` in a transaction: the database state carries across specs within a run. A spec file can opt in with `this.isolation = "transaction";` in the component body. The runner then runs each of its specs in a transaction and rolls it back when the spec ends; [Fixtures & Test Data](/v4-2-0/testing/fixtures-and-test-data/#per-spec-isolation--thisisolation) covers what that does and does not reach. Without it, two mechanisms keep things predictable:
 
 - **`tests/populate.cfm` runs once at the start of a test run.** It drops the test tables, recreates them, and seeds any baseline data. Every spec in the run sees the same starting schema and seed rows.
 - **Manual transactions inside an `it` block.** When a spec needs to roll back its own writes (for example, to test a delete without poisoning later specs), wrap the work in a `transaction { ... transaction action="rollback"; }` block. The framework's own callback specs use this pattern.

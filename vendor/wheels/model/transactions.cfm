@@ -59,18 +59,29 @@
 			&& request.$wheelsTransactionWrapper
 		);
 
+		// True when this call owns a unit inside a spec's own transaction (wheels.WheelsTest,
+		// isolation = "transaction"): see $specTransactionUnit().
+		local.specUnit = false;
+
 		// If a transaction is already marked as open, change the mode to "alreadyopen", otherwise open one.
 		if (local.outerTransactionActive || request.wheels.transactions[local.connectionArgs]) {
 			arguments.transaction = "alreadyopen";
 			local.closeTransaction = false;
 		} else {
+			// Asked BEFORE the marker is set and before anything of ours opens: it reads the
+			// engine's own view of the spec's transaction.
+			local.specUnit = $inSpecTransaction();
 			request.wheels.transactions[local.connectionArgs] = true;
-			// #3934 R1: mark a raw, non-Wheels transaction{} we are nested inside, BEFORE
-			// opening our own (IsWithinTransaction() then still reflects only the outer block).
-			// Capability-guarded: on Adobe CF / RustCFML it is a no-op and the callbacks fall
-			// back to the inner close. $enqueueTransactionCallbacks then skips both callbacks
-			// and warns once instead of firing on an outcome Wheels cannot observe.
-			$markForeignTransaction(local.connectionArgs);
+			if (!local.specUnit) {
+				// #3934 R1: mark a raw, non-Wheels transaction{} we are nested inside, BEFORE
+				// opening our own (IsWithinTransaction() then still reflects only the outer block).
+				// Capability-guarded: on Adobe CF / RustCFML it is a no-op and the callbacks fall
+				// back to the inner close. $enqueueTransactionCallbacks then skips both callbacks
+				// and warns once instead of firing on an outcome Wheels cannot observe.
+				// A spec's transaction is not foreign: this call's unit resolves inside it, at a
+				// point Wheels does observe, so its callbacks fire as they do in the application.
+				$markForeignTransaction(local.connectionArgs);
+			}
 		}
 
 		// Run the method.
@@ -84,7 +95,8 @@
 					explicitIsolation = local.explicitIsolation,
 					methodArgs = local.methodArgs,
 					connectionArgs = local.connectionArgs,
-					closeTransaction = local.closeTransaction
+					closeTransaction = local.closeTransaction,
+					specUnit = local.specUnit
 				);
 				break;
 			case "false":
@@ -145,7 +157,8 @@
 		required boolean explicitIsolation,
 		required struct methodArgs,
 		required string connectionArgs,
-		required boolean closeTransaction
+		required boolean closeTransaction,
+		boolean specUnit = false
 	) {
 		$prepareTransactionCallbackStore(arguments.connectionArgs, arguments.closeTransaction);
 		local.ctx = {
@@ -155,6 +168,10 @@
 			connectionArgs = arguments.connectionArgs,
 			closeTransaction = arguments.closeTransaction,
 			txnState = {rolledBack = false, entered = false},
+			// Spec isolation: this unit runs behind a savepoint of the spec's transaction
+			// instead of a `begin` of its own; `savepoint` is its name once set.
+			specUnit = arguments.specUnit,
+			savepoint = "",
 			rv = ""
 		};
 		try {
@@ -214,6 +231,12 @@
 	 * isolation is never silently dropped; it fails with Wheels.TransactionIsolationMismatch.
 	 */
 	public void function $beginTransaction(required string isolation, required boolean explicitIsolation, required struct ctx) {
+		// Inside a spec's own transaction there is no `begin` to open, and no isolation level to
+		// send: the unit runs behind a savepoint of the transaction the spec is already in.
+		if (arguments.ctx.specUnit) {
+			$specTransactionUnit(arguments.ctx);
+			return;
+		}
 		// No isolation (transactionIsolation="", #4059): send no attribute, so the engine's or
 		// driver's default applies. A nested begin then inherits its parent's level, so the
 		// mismatch retry below is never needed.
@@ -293,11 +316,11 @@
 				|| (!IsNumeric(arguments.ctx.rv) && !arguments.ctx.rv)
 				|| arguments.ctx.transaction eq "rollback"
 			) {
-				transaction action="rollback";
+				$rollbackTransactionUnit(savepoint = arguments.ctx.savepoint);
 				arguments.ctx.txnState.rolledBack = true;
 			}
 		} catch (any e) {
-			transaction action="rollback";
+			$rollbackTransactionUnit(savepoint = arguments.ctx.savepoint, quiet = true);
 			request.wheels.transactions[arguments.ctx.connectionArgs] = false;
 			// afterRollback fires in $runInTransaction's catch, once this transaction block has
 			// ended: a callback that writes (a job enqueued with transactional = false) must not
@@ -329,9 +352,114 @@
 			}
 		} finally {
 			if (!exitState.completed && !exitState.threw) {
-				transaction action="rollback";
+				$rollbackTransactionUnit(savepoint = arguments.ctx.savepoint);
 			}
 		}
+	}
+
+	/**
+	 * Internal. Rolls back a Wheels-owned transaction unit: the whole transaction, or, for a
+	 * unit inside a spec's own transaction, back to the savepoint the unit set, which leaves the
+	 * spec's earlier writes in place. Kept free of local-scope writes so it can be called from a
+	 * catch block (BoxLang).
+	 *
+	 * `quiet` is for the exception path. A rollback to a savepoint can itself fail (the method
+	 * rolled the whole transaction back, which discards its savepoints); that failure is logged
+	 * and swallowed so the caller rethrows the method's own exception, as
+	 * $rollbackToSavepointQuietly() does for a savepoint unit. The whole-transaction rollback is
+	 * never swallowed: it behaves as it did before this function existed.
+	 */
+	public void function $rollbackTransactionUnit(required string savepoint, boolean quiet = false) {
+		if (!Len(arguments.savepoint)) {
+			transaction action="rollback";
+			return;
+		}
+		if (!arguments.quiet) {
+			transaction action="rollback" savepoint=arguments.savepoint;
+			return;
+		}
+		try {
+			transaction action="rollback" savepoint=arguments.savepoint;
+		} catch (any e) {
+			try {
+				writeLog(
+					file = "wheels",
+					type = "error",
+					text = "Rolling back savepoint `" & arguments.savepoint & "` failed after the unit threw: " & e.message
+				);
+			} catch (any logError) {
+			}
+		}
+	}
+
+	/**
+	 * Internal. True when this call runs inside a spec's own transaction: a bundle that extends
+	 * wheels.WheelsTest and sets `this.isolation = "transaction"` runs each spec in a transaction
+	 * that is rolled back when the spec ends, and flags the request while it is open.
+	 *
+	 * The flag is request-wide but a transaction belongs to one thread, so a thread the spec
+	 * starts has none. Where the engine can report an open transaction that is checked too, and
+	 * such a thread's writes then take the ordinary path (and commit, like any write outside the
+	 * spec's transaction). MUST be called before Wheels opens anything of its own.
+	 */
+	public boolean function $inSpecTransaction() {
+		if (
+			!StructKeyExists(request, "wheels")
+			|| !StructKeyExists(request.wheels, "$specTransaction")
+			|| !IsBoolean(request.wheels.$specTransaction)
+			|| !request.wheels.$specTransaction
+		) {
+			return false;
+		}
+		if ($supportsForeignTransactionCheck()) {
+			return $withinForeignTransaction();
+		}
+		return true;
+	}
+
+	/**
+	 * Internal. True when the only transaction open on this connection is a spec's own: no
+	 * Wheels-owned transaction (the open marker) and no outer owner such as the migrator.
+	 */
+	public boolean function $onlySpecTransactionOpen(required string connection) {
+		if (
+			StructKeyExists(request, "wheels")
+			&& StructKeyExists(request.wheels, "transactions")
+			&& StructKeyExists(request.wheels.transactions, arguments.connection)
+			&& request.wheels.transactions[arguments.connection]
+		) {
+			return false;
+		}
+		if (
+			StructKeyExists(request, "$wheelsTransactionWrapper")
+			&& IsBoolean(request.$wheelsTransactionWrapper)
+			&& request.$wheelsTransactionWrapper
+		) {
+			return false;
+		}
+		return $inSpecTransaction();
+	}
+
+	/**
+	 * Internal. Runs a Wheels transaction unit inside a spec's own transaction. In the
+	 * application this write would open a transaction and roll it back on a failure; here the
+	 * transaction is the spec's, so a savepoint stands in for `begin`. A failure (the method
+	 * returns `false`, throws, or the mode is `rollback`) then undoes this unit's writes only and
+	 * the rows the spec created before it stay, as they would have stayed committed in the
+	 * application. Everything around the unit is unchanged: nested model calls join it through
+	 * the open marker, and afterCommit / afterRollback resolve when it ends.
+	 *
+	 * A model with no table has no row to read before the savepoint ($setSavepoint()) and nothing
+	 * of its own to roll back, so its method runs as it is.
+	 */
+	public void function $specTransactionUnit(required struct ctx) {
+		if (IsBoolean(variables.wheels.class.tableName) && !variables.wheels.class.tableName) {
+			arguments.ctx.txnState.entered = true;
+			$invokeTransactionMethod(arguments.ctx);
+			return;
+		}
+		arguments.ctx.savepoint = $setSavepoint();
+		$transactionBody(arguments.ctx);
 	}
 
 	/**
@@ -401,7 +529,10 @@
 	 */
 	public any function $invokeWithSavepoint(required string method, string transaction, string isolation) {
 		local.connectionArgs = this.$hashedConnectionArgs();
-		if (!$transactionIsOpen(local.connectionArgs)) {
+		// A spec's own transaction (WheelsTest isolation) does not count as an open one: the
+		// application has none there, so the unit takes the commit path as it would in the
+		// application, and runs behind a savepoint of the spec's transaction all the same.
+		if (!$transactionIsOpen(local.connectionArgs) || $onlySpecTransactionOpen(local.connectionArgs)) {
 			arguments.transaction = "commit";
 			return invokeWithTransaction(argumentCollection = arguments);
 		}
