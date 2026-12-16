@@ -512,6 +512,11 @@ component extends="modules.BaseModule" {
 			.option(name = "shards",    default = "", description = "Run one deterministic shard of the suite: total number of shards (1..64). Combine with --shard; each shard needs its own app instance/database")
 			.option(name = "shard",     default = "", description = "1-based shard to run (1..--shards). Default 1")
 			.flag(name = "shard-weights", default = false, description = "Weight shard selection by tests/shard-weights.json (bundle name -> seconds). Requires --shards > 1")
+			.flag(name = "failed", default = false, description = "Rerun only the bundles that failed or errored in the last recorded run (tests/.wheelstest/last-run.json). Runs nothing when no failure is recorded")
+			.flag(name = "failed-first", default = false, description = "Run the whole selected scope, with the bundles that failed or errored in the last recorded run first")
+			.flag(name = "write-shard-weights", default = false, description = "Write tests/shard-weights.json from the recorded bundle durations and exit without running specs")
+			.option(name = "slowest",   default = "", description = "After the summary, list the N slowest specs (1..1000) with their setup / body / teardown milliseconds. Simple reporter only")
+			.flag(name = "sql-counts", default = false, description = "Count the SQL statements the model layer sends in each spec: adds sqlCount and per-phase counts to the JSON and a column to the --slowest list")
 			.flag(name = "verbose", default = false, description = "Print per-spec detail instead of the summary rollup")
 			.flag(name = "ci",      default = false, description = "CI mode output")
 			.flag(name = "core",    default = false, description = "Run the framework core suite (vendor/wheels/tests) instead of the app suite")
@@ -975,7 +980,9 @@ component extends="modules.BaseModule" {
 					"  wheels test tests/specs/models               Run one folder (a path)",
 					"  wheels test --filter=UserSpec                Run one spec file, by name",
 					"  wheels test tests/specs/models/UserSpec.cfc  Run one spec file, by path",
-					"  wheels test --reporter=json                  Print the raw JSON result"
+					"  wheels test --failed                         Rerun only what failed last time",
+					"  wheels test --reporter=json                  Print the raw JSON result",
+					"  wheels test --slowest=10 --sql-counts        List the 10 slowest specs, by phase"
 				];
 			case "framework":
 				return [
@@ -1527,7 +1534,9 @@ component extends="modules.BaseModule" {
 	 * the spec filter; `--reporter` and `--db` are options (`--db` is also tracked
 	 * as explicit so the runner can tell an implicit default from a chosen one);
 	 * `--verbose`/`--ci`/`--core` are flags; `--no-test-db` (test-db=false) maps to
-	 * useTestDB. A bare positional is the filter, and `-v` arrives as a positional
+	 * useTestDB. `--slowest=N` (1..1000, validated here) sizes the slowest-spec
+	 * list and `--sql-counts` asks the runner for per-spec SQL counts.
+	 * A bare positional is the filter, and `-v` arrives as a positional
 	 * (LuCLI only normalizes --x/--no-x) and toggles verbose. The space-separated
 	 * option forms (`--filter x`) are dropped for `--filter=x` — LuCLI delivers the
 	 * space form as a bare flag + a separate positional, not a named value (#2861).
@@ -1598,8 +1607,15 @@ component extends="modules.BaseModule" {
 		}
 		var shardRequested = len(trim(parsed.shards)) || len(trim(parsed.shard)) || shardWeights;
 
+		// Last-run selection (--failed, --failed-first, --write-shard-weights).
+		var lastRunOptions = $parseTestLastRunOptions(parsed, filter, shardCount, shardRequested);
+
 		return {
 			filter = filter,
+			failedMode = lastRunOptions.failedMode,
+			writeShardWeights = lastRunOptions.writeShardWeights,
+			slowest = parseTestSlowest(parsed.slowest),
+			sqlCounts = parsed["sql-counts"],
 			shardRequested = shardRequested,
 			shardCount = shardCount,
 			shardIndex = shardIndex,
@@ -1617,6 +1633,38 @@ component extends="modules.BaseModule" {
 			basePath = parsed["base-path"],
 			timeout = resolvedTimeout,
 			timeoutWarning = $testTimeoutWarning(rawTimeout, resolvedTimeout)
+		};
+	}
+
+	/**
+	 * Validate the options that read tests/.wheelstest/last-run.json. Like the
+	 * shard options, a bad combination fails here, before any HTTP request.
+	 *
+	 * @parsed The struct testArgSpec().parse() returned.
+	 * @return {failedMode, writeShardWeights} - failedMode is "" (off), "only"
+	 *         (--failed) or "first" (--failed-first).
+	 */
+	private struct function $parseTestLastRunOptions(
+		required struct parsed,
+		string filter = "",
+		numeric shardCount = 1,
+		boolean shardRequested = false
+	) {
+		var onlyFailed = arguments.parsed.failed;
+		var failedFirst = arguments.parsed["failed-first"];
+		var writeWeights = arguments.parsed["write-shard-weights"];
+		if (onlyFailed && failedFirst) {
+			throw(type = "Wheels.InvalidArguments", message = "wheels test: use either --failed or --failed-first, not both.");
+		}
+		if (onlyFailed && arguments.shardCount > 1) {
+			throw(type = "Wheels.InvalidArguments", message = "wheels test: --failed cannot be combined with --shards > 1; it reruns the recorded failures as one run.");
+		}
+		if (writeWeights && (onlyFailed || failedFirst || arguments.shardRequested || len(trim(arguments.filter)))) {
+			throw(type = "Wheels.InvalidArguments", message = "wheels test: --write-shard-weights only writes tests/shard-weights.json from the recorded durations. It runs no specs, so it takes no filter, --failed, --failed-first or shard option.");
+		}
+		return {
+			failedMode = onlyFailed ? "only" : (failedFirst ? "first" : ""),
+			writeShardWeights = writeWeights
 		};
 	}
 
@@ -1671,6 +1719,22 @@ component extends="modules.BaseModule" {
 		return 900;
 	}
 
+
+	/**
+	 * `--slowest=N` for `wheels test`: how many specs the slowest-spec list shows. An
+	 * empty value is 0 (off); anything but an integer from 1 to 1000 is refused before
+	 * any request is made. Kept out of parseTestArgs() to hold its complexity down.
+	 */
+	private numeric function parseTestSlowest(required string raw) {
+		var value = trim(arguments.raw);
+		if (!len(value)) {
+			return 0;
+		}
+		if (!isNumeric(value) || val(value) != int(val(value)) || val(value) < 1 || val(value) > 1000) {
+			throw(type = "Wheels.InvalidArguments", message = "wheels test: --slowest must be an integer between 1 and 1000.");
+		}
+		return int(val(value));
+	}
 	/**
 	 * hint: Run test suite with optional filter and reporter
 	 */
@@ -1678,6 +1742,10 @@ component extends="modules.BaseModule" {
 		var opts = parseTestArgs(structuredArgs(arguments));
 		if (len(opts.timeoutWarning)) {
 			out(opts.timeoutWarning, "yellow");
+		}
+		// --write-shard-weights converts the recorded durations; it runs nothing.
+		if (opts.writeShardWeights) {
+			return $writeTestShardWeights();
 		}
 		var filter = opts.filter;
 		var reporter = opts.reporter;
@@ -1716,10 +1784,22 @@ component extends="modules.BaseModule" {
 			throw(type = "Wheels.TestScopeNotFound", message = scopeProblem);
 		}
 
+		// --failed / --failed-first: the bundles come from the last recorded run.
+		// --failed with nothing to rerun stops here; it never runs the full suite.
+		var lastRunSelection = $resolveTestBundleSelection(opts.failedMode, filter, coreTests);
+		if (len(lastRunSelection.notice)) {
+			out(lastRunSelection.notice, "yellow");
+		}
+		if (lastRunSelection.stop) {
+			return "";
+		}
+
 		return runTests(
 			filter, reporter, format, verboseOutput, coreTests,
 			db, ciMode, useTestDB, dbExplicit, basePath, timeoutSeconds,
-			opts.shardRequested, opts.shardCount, opts.shardIndex, opts.shardWeights
+			opts.shardRequested, opts.shardCount, opts.shardIndex, opts.shardWeights,
+			lastRunSelection.only, lastRunSelection.first,
+			opts.slowest, opts.sqlCounts
 		);
 	}
 
@@ -10953,6 +11033,10 @@ component extends="modules.BaseModule" {
 			var loadedCount = (structKeyExists(arguments.result, "bundleStats") && isArray(arguments.result.bundleStats))
 				? arrayLen(arguments.result.bundleStats)
 				: 0;
+			// A bundle-selected or sharded run (--failed, --shards) loads only its
+			// slice. Bundles the runner discovered but did not select were never
+			// asked to load, so they do not count as failed to load.
+			loadedCount += $unselectedBundleCount(arguments.result);
 			if (diskCount > loadedCount) {
 				return diskCount - loadedCount;
 			}
@@ -10960,6 +11044,25 @@ component extends="modules.BaseModule" {
 			verbose("Failed-to-load probe failed: #probeErr.message#");
 		}
 		return 0;
+	}
+
+	/**
+	 * How many discovered bundles the runner left out of this run on purpose
+	 * (`bundlesDiscovered` minus `bundlesSelected`): the rest of the suite for a
+	 * shard, or the bundles `--failed` did not ask for. 0 for a full run and
+	 * for a payload without both counts. Public for specs; hidden from MCP via
+	 * the $-prefix sweep.
+	 */
+	public numeric function $unselectedBundleCount(required any result) {
+		if (!isStruct(arguments.result)) {
+			return 0;
+		}
+		for (var countKey in ["bundlesDiscovered", "bundlesSelected"]) {
+			if (!structKeyExists(arguments.result, countKey) || !isNumeric(arguments.result[countKey])) {
+				return 0;
+			}
+		}
+		return max(0, arguments.result.bundlesDiscovered - arguments.result.bundlesSelected);
 	}
 
 	/**
@@ -10980,6 +11083,181 @@ component extends="modules.BaseModule" {
 		return hints;
 	}
 
+	/**
+	 * Turn `--failed` / `--failed-first` into the bundle lists the runner is
+	 * asked for, read from the last recorded run (services/TestRunHistory.cfc).
+	 * `--failed` with no record throws (a missing record is not a pass); with
+	 * a record that holds no failure in the scope it returns stop=true and the
+	 * caller runs nothing. `--failed-first` with nothing to put first runs the
+	 * scope in its normal order. Never falls back to a wider selection.
+	 * Public for specs; hidden from MCP via the $-prefix sweep.
+	 *
+	 * @failedMode "" (off), "only" (--failed) or "first" (--failed-first).
+	 * @filter     The resolved dotted scope ("" for the default scope).
+	 * @return     {only, first, stop, notice}
+	 */
+	public struct function $resolveTestBundleSelection(
+		string failedMode = "",
+		string filter = "",
+		boolean coreTests = false
+	) {
+		var rv = {only = [], first = [], stop = false, notice = ""};
+		if (!len(arguments.failedMode)) {
+			return rv;
+		}
+		var onlyFailed = arguments.failedMode == "only";
+		// The server runs this project's vendored framework. One that predates
+		// bundle selection would ignore the parameter and run everything.
+		if (!fileExists(variables.projectRoot & "/vendor/wheels/wheelstest/BundleSelection.cfc")) {
+			if (onlyFailed) {
+				throw(
+					type = "Wheels.TestSelectionUnsupported",
+					message = "wheels test --failed needs a Wheels version whose test runner supports bundle selection (vendor/wheels/wheelstest/BundleSelection.cfc is missing from this project). Nothing was run."
+				);
+			}
+			rv.notice = "This project's Wheels version cannot reorder bundles; --failed-first is running the scope in its normal order.";
+			return rv;
+		}
+		var history = new services.TestRunHistory(projectRoot = variables.projectRoot);
+		var recorded = history.read();
+		if (!recorded.exists || !recorded.valid) {
+			if (onlyFailed) {
+				throw(
+					type = "Wheels.NoTestHistory",
+					message = "wheels test --failed: no recorded test run found (tests/.wheelstest/last-run.json is missing or unreadable). Run wheels test first. Nothing was run."
+				);
+			}
+			rv.notice = "No recorded test run yet (tests/.wheelstest/last-run.json); --failed-first is running the scope in its normal order.";
+			return rv;
+		}
+		var scope = len(arguments.filter) ? arguments.filter : (arguments.coreTests ? "wheels.tests.specs" : "tests.specs");
+		var failed = history.failedBundles(scope);
+		if (!arrayLen(failed)) {
+			if (onlyFailed) {
+				rv.stop = true;
+				rv.notice = "No failed bundles are recorded for " & scope & " (last recorded run: " & recorded.updatedAt & "). Nothing to rerun; no specs were run.";
+			} else {
+				rv.notice = "No failed bundles are recorded for " & scope & "; --failed-first is running the scope in its normal order.";
+			}
+			return rv;
+		}
+		if (onlyFailed) {
+			rv.only = failed;
+		} else {
+			rv.first = failed;
+		}
+		return rv;
+	}
+
+	/**
+	 * True when a `--failed` run came back with more bundles than were asked
+	 * for: the runner ignored the selection (a custom tests/runner.cfm that
+	 * does not include the framework runner) and ran the wider scope. Public
+	 * for specs; hidden from MCP via the $-prefix sweep.
+	 */
+	public boolean function $testSelectionIgnored(required any result, array onlyBundles = []) {
+		if (
+			!arrayLen(arguments.onlyBundles)
+			|| !isStruct(arguments.result)
+			|| !structKeyExists(arguments.result, "bundleStats")
+			|| !isArray(arguments.result.bundleStats)
+		) {
+			return false;
+		}
+		return arrayLen(arguments.result.bundleStats) > arrayLen(arguments.onlyBundles);
+	}
+
+	/**
+	 * Add the `--failed` / `--failed-first` bundle lists to a test-runner URL
+	 * and say what was asked for. A list that fits the request line travels
+	 * inline (`onlyBundles` / `firstBundles`); a longer one is written to
+	 * tests/.wheelstest/bundle-selection.json and sent as
+	 * `bundleSelectionFile=1`. Without a list the URL comes back unchanged.
+	 */
+	private string function $appendTestBundleSelection(
+		required string requestUrl,
+		array onlyBundles = [],
+		array firstBundles = []
+	) {
+		var history = new services.TestRunHistory(projectRoot = variables.projectRoot);
+		var transport = history.selectionTransport(only = arguments.onlyBundles, first = arguments.firstBundles);
+		if (arrayLen(arguments.onlyBundles)) {
+			out("Rerunning " & arrayLen(arguments.onlyBundles) & " failed bundle(s) from the last recorded run", "cyan");
+		} else if (arrayLen(arguments.firstBundles)) {
+			out("Failed first: " & arrayLen(arguments.firstBundles) & " bundle(s) from the last recorded run", "cyan");
+		}
+		return arguments.requestUrl & transport.query;
+	}
+
+	/**
+	 * Record a runner response in tests/.wheelstest/last-run.json. Best
+	 * effort: a failure to write is a one-line warning, never a failed run.
+	 * Only a complete run of the scope may forget bundles whose spec file is
+	 * gone; a shard or a `--failed` rerun updates what it ran and leaves the
+	 * rest alone.
+	 *
+	 * @scope The dotted scope the run covered.
+	 * @return True when the runner ignored `--failed` (see
+	 *         $testSelectionIgnored), after saying so.
+	 */
+	private boolean function $recordTestRun(
+		required any result,
+		string scope = "",
+		numeric shardCount = 1,
+		array onlyBundles = []
+	) {
+		try {
+			var partial = arguments.shardCount > 1 || arrayLen(arguments.onlyBundles) > 0;
+			var history = new services.TestRunHistory(projectRoot = variables.projectRoot);
+			var recorded = history.record(result = arguments.result, pruneScope = partial ? "" : arguments.scope);
+			if (len(recorded.warning)) {
+				out(recorded.warning, "yellow");
+			} else if (recorded.forgotten > 0) {
+				out("Forgot " & recorded.forgotten & " recorded bundle(s) that no longer exist.", "yellow");
+			}
+		} catch (any recordErr) {
+			out("Warning: could not record this run in tests/.wheelstest/last-run.json (" & recordErr.message & ").", "yellow");
+		}
+		if (!$testSelectionIgnored(result = arguments.result, onlyBundles = arguments.onlyBundles)) {
+			return false;
+		}
+		out("--failed was not applied: the test runner ran more bundles than the " & arrayLen(arguments.onlyBundles) & " requested.", "red");
+		out("A custom tests/runner.cfm must end by including the framework runner (see the wheels new template).", "yellow");
+		return true;
+	}
+
+	/**
+	 * Process-exit seam for a `--failed` run whose runner ignored the
+	 * selection and ran the wider scope: never a pass.
+	 */
+	private void function $throwIfTestSelectionIgnored(boolean ignored = false) {
+		if (arguments.ignored) {
+			throw(type = "Wheels.TestSelectionIgnored", message = "The test runner did not apply --failed — see the output above.");
+		}
+	}
+
+	/**
+	 * `wheels test --write-shard-weights`: write tests/shard-weights.json from
+	 * the recorded bundle durations. Runs no specs and needs no server.
+	 */
+	private string function $writeTestShardWeights() {
+		var history = new services.TestRunHistory(projectRoot = variables.projectRoot);
+		var outcome = history.writeShardWeights();
+		if (!outcome.written) {
+			throw(type = "Wheels.NoTestHistory", message = "wheels test --write-shard-weights: " & outcome.message);
+		}
+		var parts = [outcome.recorded & " from recorded runs"];
+		if (outcome.kept > 0) {
+			arrayAppend(parts, outcome.kept & " kept from the previous file");
+		}
+		if (outcome.dropped > 0) {
+			arrayAppend(parts, outcome.dropped & " dropped because the spec file is gone");
+		}
+		out("Wrote tests/shard-weights.json: " & outcome.count & " bundle weight(s) (" & arrayToList(parts, ", ") & ").", "green");
+		out("No specs were run. Use the weights with: wheels test --shards <n> --shard <k> --shard-weights");
+		return "";
+	}
+
 	private string function runTests(
 		string filter = "",
 		string reporter = "simple",
@@ -10995,7 +11273,11 @@ component extends="modules.BaseModule" {
 		boolean shardRequested = false,
 		numeric shardCount = 1,
 		numeric shardIndex = 1,
-		boolean shardWeights = false
+		boolean shardWeights = false,
+		array onlyBundles = [],
+		array firstBundles = [],
+		numeric slowest = 0,
+		boolean sqlCounts = false
 	) {
 		var serverPort = $requireOwnRunningServer($testServerHints());
 
@@ -11060,7 +11342,7 @@ component extends="modules.BaseModule" {
 		// (CLAUDE.md cross-engine invariant 11). result/specsFailedToLoad
 		// live here too so $throwIfCliTestsFailed can run AFTER the try
 		// (a throw inside would be swallowed as a crashed run).
-		var runState = {crashed = false, hasResult = false, result = {}, specsFailedToLoad = 0};
+		var runState = {crashed = false, hasResult = false, result = {}, specsFailedToLoad = 0, selectionIgnored = false};
 
 		try {
 			var testUrl = "#$serverUrlBase(serverPort)##testPath#?format=#format#&db=#db#";
@@ -11089,6 +11371,13 @@ component extends="modules.BaseModule" {
 			if (arguments.shardRequested) {
 				out("Shard " & arguments.shardIndex & "/" & arguments.shardCount & (arguments.shardWeights ? " (weighted)" : ""), "cyan");
 			}
+			// --failed / --failed-first: ask the runner for the recorded bundles.
+			testUrl = $appendTestBundleSelection(
+				requestUrl = testUrl,
+				onlyBundles = arguments.onlyBundles,
+				firstBundles = arguments.firstBundles
+			);
+			testUrl = $appendTestSqlCountsParam(testUrl = testUrl, sqlCounts = arguments.sqlCounts);
 
 			var httpResult = makeHttpRequest(testUrl, arguments.timeoutSeconds * 1000);
 
@@ -11121,9 +11410,19 @@ component extends="modules.BaseModule" {
 							break;
 						case "simple":
 						default:
-							displayTestResults(result, verboseOutput, resolvedDir, ciMode, !len(filter), coreTests);
+							displayTestResults(result, verboseOutput, resolvedDir, ciMode, !len(filter), coreTests, arguments.slowest);
 					}
 				}
+
+				// Remember each bundle's outcome for --failed, --failed-first and
+				// --write-shard-weights (best effort), and notice a runner that
+				// ignored --failed.
+				runState.selectionIgnored = $recordTestRun(
+					result = result,
+					scope = resolvedDir,
+					shardCount = arguments.shardCount,
+					onlyBundles = arguments.onlyBundles
+				);
 
 				// Stash for the post-try throw seam. Throwing here would be
 				// swallowed by the catch below as a crashed run.
@@ -11183,6 +11482,8 @@ component extends="modules.BaseModule" {
 		if (runState.crashed) {
 			throw(type = "Wheels.TestRunFailed", message = "Test run crashed before producing results — see the output above.");
 		}
+		// A runner that ignored --failed ran the whole scope instead: never a pass.
+		$throwIfTestSelectionIgnored(runState.selectionIgnored);
 
 		return "";
 	}
@@ -11322,7 +11623,8 @@ component extends="modules.BaseModule" {
 		string testDirectory = "",
 		boolean ciMode = false,
 		boolean defaultScope = false,
-		boolean coreTests = false
+		boolean coreTests = false,
+		numeric slowest = 0
 	) {
 		if (!isStruct(result)) {
 			out(serializeJSON(result));
@@ -11371,6 +11673,13 @@ component extends="modules.BaseModule" {
 				out(annotation);
 			}
 		}
+
+		// --slowest=N: where the time went, after the normal summary.
+		if (arguments.slowest > 0) {
+			for (var slowestLine in $slowestSpecLines(result = arguments.result, limit = arguments.slowest)) {
+				out(slowestLine);
+			}
+		}
 	}
 
 	/**
@@ -11380,7 +11689,9 @@ component extends="modules.BaseModule" {
 	 */
 	private array function $collectUnloadedSpecs(required any result, required string testDirectory, required numeric specsFailedToLoad) {
 		var unloadedSpecPaths = [];
-		if (arguments.specsFailedToLoad > 0 && len(arguments.testDirectory)) {
+		// A partial run (--failed, --shards) cannot name the unloaded specs: the
+		// payload does not say which bundles were left out on purpose.
+		if (arguments.specsFailedToLoad > 0 && len(arguments.testDirectory) && $unselectedBundleCount(arguments.result) == 0) {
 			try {
 				var runner = new services.TestRunner(projectRoot = variables.projectRoot);
 				var diskCount = runner.countSpecsOnDisk(arguments.testDirectory);
@@ -11663,6 +11974,163 @@ component extends="modules.BaseModule" {
 		for (var inner in (arguments.suite.suiteStats ?: [])) {
 			$skipWalkSuite(inner, arguments.ctx);
 		}
+	}
+
+	/**
+	 * The lines `wheels test --slowest=N` prints after the summary: the N slowest
+	 * specs with the milliseconds each spent in setup (beforeEach), body and
+	 * teardown (afterEach), then how the time splits across every timed spec.
+	 * A spec has the phase keys (`setupMs`, `bodyMs`, `teardownMs`) when its
+	 * bundle extends wheels.WheelsTest on a Wheels version that reports them;
+	 * one without them shows its total and a dash for each phase. The SQL
+	 * column appears when the run counted statements (`--sql-counts`). Pure, so
+	 * specs can pin it.
+	 */
+	public array function $slowestSpecLines(required any result, required numeric limit) {
+		var lines = [];
+		var timings = $collectSpecTimings(arguments.result);
+		var specCount = arrayLen(timings.specs);
+		if (arguments.limit < 1 || specCount == 0) {
+			return lines;
+		}
+		var shown = min(int(arguments.limit), specCount);
+		var showSql = timings.counted > 0;
+		arrayAppend(lines, "");
+		arrayAppend(lines, "Slowest #shown# of #specCount# specs (ms):");
+		arrayAppend(
+			lines,
+			rJustify("total", 8) & rJustify("setup", 8) & rJustify("body", 8) & rJustify("teardown", 10)
+				& (showSql ? rJustify("sql", 7) : "") & "  spec"
+		);
+		for (var i = 1; i <= shown; i++) {
+			var row = timings.specs[i];
+			arrayAppend(
+				lines,
+				rJustify(numberFormat(row.total, "0"), 8)
+					& rJustify(row.timed ? numberFormat(row.setup, "0") : "-", 8)
+					& rJustify(row.timed ? numberFormat(row.body, "0") : "-", 8)
+					& rJustify(row.timed ? numberFormat(row.teardown, "0") : "-", 10)
+					& (showSql ? rJustify(row.counted ? numberFormat(row.sql, "0") : "-", 7) : "")
+					& "  " & row.name
+			);
+		}
+		if (timings.timed == 0) {
+			arrayAppend(lines, "No setup / body / teardown split: it comes from spec bundles that extend wheels.WheelsTest, on a Wheels version that reports setupMs, bodyMs and teardownMs.");
+			return lines;
+		}
+		var phaseTotal = timings.setup + timings.body + timings.teardown;
+		arrayAppend(
+			lines,
+			"Time by phase across #timings.timed# timed specs: "
+				& "setup #numberFormat(timings.setup, '0')# ms (#$timingShare(timings.setup, phaseTotal)#%), "
+				& "body #numberFormat(timings.body, '0')# ms (#$timingShare(timings.body, phaseTotal)#%), "
+				& "teardown #numberFormat(timings.teardown, '0')# ms (#$timingShare(timings.teardown, phaseTotal)#%)"
+		);
+		if (showSql) {
+			arrayAppend(
+				lines,
+				"SQL statements (model layer) across #timings.counted# counted specs: #numberFormat(timings.sql, '0')# "
+					& "(setup #numberFormat(timings.setupSql, '0')#, body #numberFormat(timings.bodySql, '0')#, teardown #numberFormat(timings.teardownSql, '0')#)"
+			);
+		}
+		return lines;
+	}
+
+	/**
+	 * Every spec that ran in a TestBox result, slowest first, with its phase
+	 * milliseconds and SQL count where the result has them, plus the sums over
+	 * the timed and the counted specs. A spec that never started (skipped, with
+	 * no phase keys) is left out. Pure, so specs can pin it.
+	 */
+	public struct function $collectSpecTimings(required any result) {
+		var ctx = {
+			specs: [], timed: 0, counted: 0,
+			setup: 0, body: 0, teardown: 0,
+			sql: 0, setupSql: 0, bodySql: 0, teardownSql: 0
+		};
+		if (!isStruct(arguments.result)) {
+			return ctx;
+		}
+		for (var bundle in (arguments.result.bundleStats ?: [])) {
+			for (var suite in (bundle.suiteStats ?: [])) {
+				$timingWalkSuite(suite, bundle.name ?: "", ctx);
+			}
+		}
+		// Slowest first; specs with the same duration keep the order they ran in.
+		arraySort(ctx.specs, function(a, b) {
+			if (a.total != b.total) {
+				return a.total > b.total ? -1 : 1;
+			}
+			if (a.order != b.order) {
+				return a.order < b.order ? -1 : 1;
+			}
+			return 0;
+		});
+		return ctx;
+	}
+
+	/**
+	 * Recursively collect one suite's specs (and its nested suites') into ctx.
+	 * `path` is the bundle name and the names of the suites above this one.
+	 */
+	private void function $timingWalkSuite(required any suite, required string path, required struct ctx) {
+		var suitePath = arguments.path;
+		var suiteName = trim(arguments.suite.name ?: "");
+		if (len(suiteName)) {
+			suitePath = len(suitePath) ? suitePath & " > " & suiteName : suiteName;
+		}
+		for (var spec in (arguments.suite.specStats ?: [])) {
+			var timed = structKeyExists(spec, "setupMs") && structKeyExists(spec, "bodyMs") && structKeyExists(spec, "teardownMs");
+			if ((spec.status ?: "") == "Skipped" && !timed) {
+				continue;
+			}
+			var specName = spec.name ?: "(unnamed)";
+			var row = {
+				name: len(suitePath) ? suitePath & " > " & specName : specName,
+				order: arrayLen(arguments.ctx.specs) + 1,
+				total: $timingNumber(spec, "totalDuration"),
+				timed: timed,
+				setup: $timingNumber(spec, "setupMs"),
+				body: $timingNumber(spec, "bodyMs"),
+				teardown: $timingNumber(spec, "teardownMs"),
+				counted: structKeyExists(spec, "sqlCount"),
+				sql: $timingNumber(spec, "sqlCount")
+			};
+			arrayAppend(arguments.ctx.specs, row);
+			if (row.timed) {
+				arguments.ctx.timed++;
+				arguments.ctx.setup += row.setup;
+				arguments.ctx.body += row.body;
+				arguments.ctx.teardown += row.teardown;
+			}
+			if (row.counted) {
+				arguments.ctx.counted++;
+				arguments.ctx.sql += row.sql;
+				arguments.ctx.setupSql += $timingNumber(spec, "setupSqlCount");
+				arguments.ctx.bodySql += $timingNumber(spec, "bodySqlCount");
+				arguments.ctx.teardownSql += $timingNumber(spec, "teardownSqlCount");
+			}
+		}
+		for (var inner in (arguments.suite.suiteStats ?: [])) {
+			$timingWalkSuite(inner, suitePath, arguments.ctx);
+		}
+	}
+
+	/**
+	 * A numeric key of a spec's stats, or 0 when it is missing or not a number.
+	 */
+	private numeric function $timingNumber(required struct spec, required string key) {
+		if (structKeyExists(arguments.spec, arguments.key) && isNumeric(arguments.spec[arguments.key])) {
+			return val(arguments.spec[arguments.key]);
+		}
+		return 0;
+	}
+
+	/**
+	 * `part` as a whole percentage of `whole`, 0 when there is nothing to divide.
+	 */
+	private numeric function $timingShare(required numeric part, required numeric whole) {
+		return arguments.whole > 0 ? round(arguments.part / arguments.whole * 100) : 0;
 	}
 
 	/**
@@ -14093,6 +14561,15 @@ component extends="modules.BaseModule" {
 			local.rv &= "&shardWeightsFile=1";
 		}
 		return local.rv;
+	}
+
+	/**
+	 * Append `sqlCounts=true` to a test-runner URL when `--sql-counts` was given:
+	 * the run then counts the SQL statements the model layer sends in each spec.
+	 * Public `$`-prefixed so specs can test the URL without a live server.
+	 */
+	public string function $appendTestSqlCountsParam(required string testUrl, boolean sqlCounts = false) {
+		return arguments.sqlCounts ? arguments.testUrl & "&sqlCounts=true" : arguments.testUrl;
 	}
 
 	/**

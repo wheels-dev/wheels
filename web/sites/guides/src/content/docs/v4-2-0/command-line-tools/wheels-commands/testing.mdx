@@ -14,6 +14,7 @@ Two commands cover the testing surface at the CLI level. `wheels test` runs the 
 
 - Running the test suite before you push — either the whole thing or a filtered slice.
 - Narrowing to a specific directory while iterating on one area of the codebase.
+- Rerunning only the spec files that failed last time, instead of the whole suite.
 - Installing the Playwright dependencies the first time you run browser specs in a workspace.
 
 ## Overview
@@ -45,7 +46,7 @@ Run the Wheels BDD test suite. Runs the app suite under `tests/specs/` by defaul
 #### Synopsis
 
 ```txt title="
-wheels test [--filter=<dir>] [--db=<engine>] [--verbose] [--ci] [--core] [--base-path=<path>] [flags]
+wheels test [--filter=<dir>] [--failed | --failed-first] [--db=<engine>] [--verbose] [--ci] [--core] [--base-path=<path>] [--slowest=<N>] [--sql-counts] [flags]
 ```
 
 A bare positional argument is treated as the filter directory — `wheels test models` is equivalent to `wheels test --filter=models`.
@@ -56,6 +57,9 @@ A bare positional argument is treated as the filter directory — `wheels test m
 |---|---|
 | `--filter=<dir>` | A spec directory or one spec file. Bare names are auto-prefixed (`models` → `tests.specs.models`). A bare spec name that isn't a folder is looked up by file name anywhere under `tests/specs/` (`UserSpec` → `tests.specs.models.UserSpec`) and runs as that one file; a name that matches more than one file stops with the list, so pass the dotted path you mean ([#3759](https://github.com/wheels-dev/wheels/issues/3759)). Also accepted as a positional arg. |
 | `--directory=<dir>` | Alias for `--filter` (tutorial chapter 7). When both are supplied, `--directory` wins. |
+| `--failed` | Rerun only the bundles (spec files) that failed or errored in the last recorded run. Combine it with `--filter` to narrow it to one directory. It never falls back to the full suite: with no recorded run it stops with an error, and with no recorded failure it prints a notice and runs nothing. See [Rerunning failures](#rerunning-failures). |
+| `--failed-first` | Run the whole selected scope, with the bundles that failed or errored in the last recorded run first. With nothing recorded it runs in the normal order. |
+| `--write-shard-weights` | Write `tests/shard-weights.json` (bundle name → seconds) from the recorded durations and exit without running specs. See [Shard weights from recorded durations](#shard-weights-from-recorded-durations). |
 | `--db=<engine>` | Database engine for `--core` matrix runs only. Ignored for app tests (with a warning) — see [below](#testing-against-different-engines). |
 | `--reporter=<name>` | `simple` (default, colourful), `json` (raw runner JSON), `tap` (TAP v13 for CI consumers). |
 | `--verbose`, `-v` | Print the full bundle → suite → spec tree (one `[PASS]`/`[FAIL]` line per spec) instead of only the summary line. Applies to the default `simple` reporter. The launcher consumes the flag globally, so any position works (`wheels test --verbose`, `wheels test -v`, `wheels -v test`). CLI binaries built on a LuCLI runtime that predates the [#3113](https://github.com/wheels-dev/wheels/issues/3113) launcher fix drop the signal before it reaches the test command and print the plain summary. |
@@ -64,6 +68,8 @@ A bare positional argument is treated as the filter directory — `wheels test m
 | `--no-test-db` | Disable the auto-swap to `<datasource>_test`. App tests run against your dev datasource, with whatever data is already in it. |
 | `--test-timeout=<seconds>` | How long to wait for the suite to finish, in seconds (default 900). Also settable with `WHEELS_TEST_TIMEOUT`; the flag wins over the variable. A value that is not a positive number prints a warning and falls back to the default. Use this rather than `--timeout`, which the LuCLI runtime itself takes on builds without the module-timeout fix ([#3678](https://github.com/wheels-dev/wheels/issues/3678)). |
 | `--base-path=<path>` | URL prefix the app is mounted under (e.g. `/myapp`). Auto-derived from `WHEELS_SUBPATH` or `set(subpath=...)` in `config/settings.cfm` when omitted. Leave unset for root-mounted apps (the default). |
+| `--slowest=<N>` | After the summary, list the N slowest specs (1 to 1000) with the milliseconds each spent in setup (`beforeEach`), body and teardown (`afterEach`), then how the time splits across all timed specs. Applies to the default `simple` reporter. See [Finding slow specs](#finding-slow-specs). |
+| `--sql-counts` | Count the SQL statements the model layer sends in each spec. Adds `sqlCount`, `setupSqlCount`, `bodySqlCount` and `teardownSqlCount` to each spec in the JSON, and a `sql` column to the `--slowest` list. Off by default. |
 
 #### `--db` is for `--core` runs only
 
@@ -92,6 +98,82 @@ wheels test --filter=models
 ```
 
 Runs every spec under `tests/specs/models/`. The CLI throws `Wheels.TestsFailed` (non-zero exit) when any spec fails or errors, when the runner reports `directoryRejected` or `bundlesDiscovered=0` (a rejected or vacuous `directory=` scope — [#3083](https://github.com/wheels-dev/wheels/issues/3083)), or when compile-skipped `*Spec.cfc` files were skipped by the runner.
+
+#### Rerunning failures
+
+Every `wheels test` run that gets a report back from the runner records the result of each bundle (one spec file) in `tests/.wheelstest/last-run.json`: whether it passed, failed or errored, how many seconds it took, and when it ran. A filtered or sharded run updates only the bundles it ran and keeps what is recorded for the others, so `wheels test --filter=models` never erases what you know about the rest of the suite.
+
+```bash title="the inner loop"
+# Full run: three spec files fail
+wheels test
+
+# Rerun only those three. Each one that passes drops off the list.
+wheels test --failed
+
+# Only the recorded failures under one directory
+wheels test --failed --filter=models
+
+# Before pushing: everything, with the files that were failing first
+wheels test --failed-first
+```
+
+What to expect:
+
+- The unit is the bundle (a spec file), not a single `it()`. A file with one failing spec reruns as a whole.
+- `--failed` with no recorded run stops with an error and a non-zero exit. A missing record is not a pass, which matters when a script retries with `wheels test || wheels test --failed` after a run that crashed before it reported.
+- `--failed` with a record that holds no failure for the scope prints a notice and exits 0 without running anything.
+- `--failed-first` never skips anything. With no record, or no recorded failure, it runs the scope in its normal order and says so.
+- `--failed` cannot be combined with `--shards` greater than 1. `--failed-first` can: it reorders the bundles inside the shard.
+- A recorded bundle whose spec file has been deleted is forgotten the next time its directory runs, or as soon as the runner reports it missing.
+
+`tests/.wheelstest/` is local state. New apps ignore it in `.gitignore`, and the directory carries its own `.gitignore`, so it stays out of version control in older apps too. Writing the file is best effort: if it cannot be written, the run prints a one-line warning and its exit code is unchanged.
+
+<Aside type="note" title="Requirements">
+`--failed` and `--failed-first` need the test runner in your app's `vendor/wheels/` to support bundle selection (Wheels 4.2 and later), and a custom `tests/runner.cfm` has to end by including the framework runner, as the `wheels new` template does. The CLI refuses `--failed` when the framework is too old, and fails the run if the runner ignored the selection and ran more bundles than were asked for.
+</Aside>
+
+Without the CLI, ask the runner directly with `onlyBundles` (run only these) or `firstBundles` (run these first). Both take a comma-separated list of dotted bundle paths and work with `directory=`:
+
+```bash title="browser or curl"
+curl "http://localhost:8080/wheels/app/tests?format=json&onlyBundles=tests.specs.models.UserSpec,tests.specs.models.PostSpec"
+curl "http://localhost:8080/wheels/app/tests?format=json&firstBundles=tests.specs.models.UserSpec"
+```
+
+Only dotted paths under the tests root are accepted (`tests.…` for the app runner), and only bundles the runner discovers in the scope can be selected. Anything else returns HTTP 400 with `{"success": false, "error": "Invalid bundle selection", …}`, as does an `onlyBundles` list in which no bundle exists. The JSON report carries `bundlesSelected` next to `bundlesDiscovered`, plus `bundlesNotFound` when some of the requested bundles were missing.
+
+#### Shard weights from recorded durations
+
+`wheels test --shards=<n> --shard=<k> --shard-weights` balances shards with `tests/shard-weights.json`, a JSON object of bundle name to seconds. `--write-shard-weights` writes that file from the durations in `tests/.wheelstest/last-run.json`, so it does not have to be kept by hand:
+
+```bash title="refresh the weights"
+wheels test                        # a full run records every bundle's duration
+wheels test --write-shard-weights  # writes tests/shard-weights.json; runs no specs
+```
+
+Weights already in the file are kept for bundles that have no recorded run and still exist on disk, so a record that covers only part of the suite does not throw away the rest. The command takes no filter, `--failed`, `--failed-first` or shard option, and it stops with an error when nothing is recorded yet. Commit `tests/shard-weights.json`; the keys are sorted so the diff stays readable.
+
+#### Finding slow specs
+
+```bash title="example"
+wheels test --slowest=3
+```
+
+```txt title="output — captured on Lucee 7.0.5.41, a scratch app with one four-spec bundle (one xit)"
+Running app tests (liveapp_test)...
+3 passed, 1 skipped (0.39s)
+  Skipped (1): (no reason given)
+
+Slowest 3 of 3 specs (ms):
+   total   setup    body  teardown  spec
+     154      38      90        26  tests.specs.functional.OrderSpec > Order > rejects an empty cart
+     132      25      83        24  tests.specs.functional.OrderSpec > Order > totals its line items
+      98      48      25        25  tests.specs.functional.OrderSpec > Order > lists open orders
+Time by phase across 3 timed specs: setup 111 ms (29%), body 198 ms (52%), teardown 75 ms (20%)
+```
+
+The list is built from the JSON the runner returns, where each spec of a bundle that extends `wheels.WheelsTest` carries `setupMs`, `bodyMs` and `teardownMs` next to its `totalDuration`. A spec without those keys (a bundle that extends something else, or an app on a Wheels version that doesn't report them) is listed by its total with a dash in the phase columns.
+
+`--sql-counts` sends `sqlCounts=true` to the runner. The counts cover statements sent through the model layer; raw `QueryExecute()` and `cfquery` calls are not counted. With `--reporter=json` the same keys are in the JSON and no list is printed. [Running Tests Locally](../../../testing/running-tests-locally/#finding-slow-specs) explains every key and its limits.
 
 #### Testing against different engines
 
@@ -156,11 +238,19 @@ wheels test
 # Narrow to one area while iterating
 wheels test --filter=models
 
+# Rerun only the spec files that failed last time, then everything with those first
+wheels test --failed
+wheels test --failed-first
+
 # CI run on GitHub Actions — --ci adds one ::error annotation per failed or
 # errored spec (exit codes are firm with or without it); for machine-readable
 # output use a reporter
 wheels test --ci
 wheels test --reporter=tap
+
+# Where does the time go? The 20 slowest specs, split into setup / body /
+# teardown, with the SQL statements each sent through the model layer
+wheels test --slowest=20 --sql-counts
 
 # First-time browser setup, then exercise the browser specs
 wheels browser setup

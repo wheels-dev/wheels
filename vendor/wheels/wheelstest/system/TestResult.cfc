@@ -380,6 +380,9 @@ component accessors="true" {
 
 			// append to the parent stats
 			arrayAppend( arguments.suiteStats.specStats, stats );
+			// Wheels: hand the spec definition a reference to its stats, so the bundle's
+			// lifecycle hooks (wheels.WheelsTest phase timing) can add to them.
+			arguments.spec[ "$stats" ] = stats;
 		}
 		// end lock
 

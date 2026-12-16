@@ -12,12 +12,12 @@
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^0.91.1",
-    "@commitlint/cli": "^19.0.0",
-    "@commitlint/config-conventional": "^19.0.0",
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
     "@playwright/test": "^1.58.2",
     "@types/node": "^25.5.0",
     "husky": "^9.0.0",
-    "dotenv": "^17.4.1",
+    "dotenv": "^18.0.10",
     "tsx": "^4.22.4"
   }
 }

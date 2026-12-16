@@ -169,7 +169,7 @@ jobs:
       # valid zip — so a truncated 200 cannot occupy the immutable cache key.
       - name: Restore cached Oracle JDBC driver
         if: startsWith(matrix.cfengine, 'adobe')
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .engine/ojdbc10-cache/ojdbc10.jar
           key: ojdbc10-1927-v2
@@ -785,7 +785,7 @@ jobs:
         run: echo "version=$(tr -d '[:space:]' < tools/rustcfml/ENGINE_VERSION)" >> $GITHUB_OUTPUT
 
       - name: Cache engine binary
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/wheels-rustcfml
           key: rustcfml-${{ steps.engine.outputs.version }}-linux-x86_64
@@ -808,7 +808,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Download JUnit artifacts
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v8
         with:
           pattern: junit-*
           path: junit-results/
@@ -849,7 +849,7 @@ jobs:
         uses: actions/checkout@v5
 
       - name: Download all test result artifacts
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v8
         with:
           pattern: test-results-*
           path: results/

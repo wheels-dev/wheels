@@ -187,7 +187,7 @@ jobs:
         id: api-docs-snapshot
         if: env.BRANCH == 'develop'
         continue-on-error: true
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v8
         with:
           name: api-docs-snapshot
           path: docs/api
@@ -925,13 +925,13 @@ jobs:
         uses: ./.github/actions/setup-lucli
 
       - name: Download built module artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: build-artifacts-module
           path: smoke-artifacts/module/
 
       - name: Download built core artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: build-artifacts-core
           path: smoke-artifacts/core/

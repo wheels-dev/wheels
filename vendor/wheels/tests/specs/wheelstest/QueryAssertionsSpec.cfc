@@ -92,11 +92,17 @@ component extends="wheels.WheelsTest" {
 
 			it("records nothing while no recorder is active", () => {
 				g.model("author").findOne(order = "id");
-				expect(
-					!StructKeyExists(request, "wheels")
-					|| !StructKeyExists(request.wheels, "$queryRecorders")
-					|| !ArrayLen(request.wheels.$queryRecorders)
-				).toBeTrue();
+				// A run that counts each spec's SQL (sqlCounts=true) keeps a recorder of its own on
+				// the stack, marked specPhase; that one isn't a spec's recorder.
+				var active = 0;
+				if (StructKeyExists(request, "wheels") && StructKeyExists(request.wheels, "$queryRecorders")) {
+					for (var recorder in request.wheels.$queryRecorders) {
+						if (!StructKeyExists(recorder, "specPhase")) {
+							active = active + 1;
+						}
+					}
+				}
+				expect(active).toBe(0);
 			});
 
 		});

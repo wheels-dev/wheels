@@ -110,6 +110,158 @@ component extends="wheels.wheelstest.system.BaseSpec" {
     }
 
     /**
+     * Runs one spec. Overrides the engine's runSpec() to give a bundle per-spec database
+     * isolation when it asks for it in its pseudo-constructor:
+     *
+     *   component extends="wheels.WheelsTest" {
+     *       this.isolation = "transaction";
+     *
+     * The spec then runs inside one database transaction, together with its beforeEach and
+     * afterEach closures, and the transaction is rolled back when the spec ends, pass or fail.
+     * Rows the spec creates need no cleanup and are never seen by another spec. Without the
+     * setting (or with "none") nothing changes: the engine's runSpec() runs as it is.
+     *
+     * Model writes inside the spec behave as they do in the application. Each one that would
+     * have opened a transaction runs behind a savepoint instead ($specTransactionUnit() in
+     * model/transactions.cfm), so a failed save undoes its own writes and leaves the spec's
+     * earlier rows alone.
+     *
+     * What the rollback cannot reach: writes made on another connection (a thread the spec
+     * starts, a request made through $testClient()), writes the code under test commits itself
+     * with `transaction action="commit"` (every engine but BoxLang commits the spec's
+     * transaction there), rows created in beforeAll, and statements the database commits by
+     * itself (DDL on MySQL and Oracle). Specs that need any of those keep the default.
+     *
+     * Same signature and access as BaseSpec.runSpec(), which Adobe CF requires of an override.
+     */
+    function runSpec(
+        required spec,
+        required suite,
+        required testResults,
+        required suiteStats,
+        required runner
+    ) {
+        var isolationMode = $specIsolation();
+        // No isolation asked for, or a spec's transaction is already open around this one (a
+        // spec that itself runs a bundle): that transaction covers this spec too.
+        if (isolationMode == "none" || $specTransactionOpen()) {
+            return super.runSpec(argumentCollection = arguments);
+        }
+        var isolationProblem = $specIsolationProblem(mode = isolationMode, suite = arguments.suite);
+        if (Len(isolationProblem)) {
+            return $reportSpecIsolationProblem(
+                spec = arguments.spec,
+                suiteStats = arguments.suiteStats,
+                testResults = arguments.testResults,
+                message = isolationProblem
+            );
+        }
+        if (!StructKeyExists(request, "wheels")) {
+            request.wheels = {};
+        }
+        // The try has no catch clause on purpose: on BoxLang an abort skips a finally whose try
+        // has one (cross-engine invariant 22), and the rollback below must always run.
+        transaction {
+            try {
+                request.wheels.$specTransaction = true;
+                super.runSpec(argumentCollection = arguments);
+            } finally {
+                request.wheels.$specTransaction = false;
+                transaction action="rollback";
+            }
+        }
+        // Reads the spec made may be cached for this request, and the whole run is one request:
+        // drop them, or a later spec is served rows that were just rolled back.
+        request.wheels["$queryCache"] = {};
+        return this;
+    }
+
+    /**
+     * Internal. The isolation this bundle asked for through `this.isolation`, lower-cased;
+     * "none" when it is not set.
+     */
+    public string function $specIsolation() {
+        if (!StructKeyExists(this, "isolation") || !IsSimpleValue(this.isolation)) {
+            return "none";
+        }
+        local.mode = LCase(Trim(this.isolation));
+        return Len(local.mode) ? local.mode : "none";
+    }
+
+    /**
+     * Internal. True while a spec's own transaction is open in this request.
+     */
+    public boolean function $specTransactionOpen() {
+        return StructKeyExists(request, "wheels")
+            && StructKeyExists(request.wheels, "$specTransaction")
+            && IsBoolean(request.wheels.$specTransaction)
+            && request.wheels.$specTransaction;
+    }
+
+    /**
+     * Internal. Why a spec cannot run with the isolation its bundle asked for, or an empty
+     * string when it can. An `asyncAll` suite runs each spec in a thread of its own, while the
+     * marker a spec's transaction sets is shared by the whole request, so the two cannot be
+     * combined; a silent run without isolation would leave rows the bundle never cleans up.
+     */
+    public string function $specIsolationProblem(required string mode, required struct suite) {
+        if (arguments.mode != "transaction") {
+            return "this.isolation is set to '" & arguments.mode & "'. The supported values are 'transaction' and 'none'.";
+        }
+        if (
+            StructKeyExists(arguments.suite, "asyncAll")
+            && IsBoolean(arguments.suite.asyncAll)
+            && arguments.suite.asyncAll
+        ) {
+            return "this.isolation = 'transaction' cannot be combined with an asyncAll suite: its specs run in threads of their own, outside the spec's transaction.";
+        }
+        return "";
+    }
+
+    /**
+     * Internal. Records a spec as an error without running any of it (no beforeEach, no body),
+     * for a bundle whose isolation setting cannot be honoured. Mirrors the error branch of
+     * BaseSpec.runSpec(), which only runs once the spec is already under way.
+     */
+    public any function $reportSpecIsolationProblem(
+        required struct spec,
+        required struct suiteStats,
+        required any testResults,
+        required string message
+    ) {
+        var specStats = arguments.testResults.startSpecStats(arguments.spec, arguments.suiteStats);
+        // A struct, read without the `local.` prefix: a write through `local.` inside a catch
+        // does not persist on BoxLang (cross-engine invariant 11).
+        var failure = {error = {}};
+        try {
+            Throw(
+                type = "Wheels.SpecIsolationNotSupported",
+                message = arguments.message,
+                detail = "The spec was not run. Fix the bundle's this.isolation setting, or remove it to run without isolation."
+            );
+        } catch (any e) {
+            failure.error = e;
+        }
+        try {
+            specStats.status = "Error";
+            specStats.error = failure.error;
+            specStats.failMessage = failure.error.message;
+            specStats.failDetail = failure.error.detail;
+            specStats.failOrigin = failure.error.tagContext;
+            arguments.testResults.incrementSpecStat(type = "error", stats = specStats);
+        } finally {
+            arguments.testResults.endStats(specStats);
+            // Wheels: this path never reaches BaseSpec.runSpec(), so its finally does not run.
+            // startSpecStats() still attached `$stats` to the spec definition here; remove it
+            // when the spec ends, as every other path does.
+            if (IsStruct(arguments.spec)) {
+                StructDelete(arguments.spec, "$stats");
+            }
+        }
+        return this;
+    }
+
+    /**
      * Join a suffix onto the engine's temp directory with the separator
      * normalized. RustCFML's GetTempDirectory() omits the trailing slash
      * (Lucee and Adobe include it), so a bare concatenation produces a path
@@ -359,6 +511,206 @@ component extends="wheels.wheelstest.system.BaseSpec" {
      */
     public string function $queryNoun(required numeric count) {
         return arguments.count == 1 ? "query" : "queries";
+    }
+
+    /**
+     * Spec phase timing. TestBox's runSpec() runs every spec in three steps: all beforeEach closures
+     * ("setup"), the spec body with its aroundEach wrappers ("body"), and all afterEach closures
+     * ("teardown"). The three overrides below time the unchanged parent step and add the milliseconds
+     * to the spec's stats as `setupMs`, `bodyMs` and `teardownMs`. The JSON reporter copies every
+     * key of a spec's stats, so they appear on each spec in the JSON report next to `totalDuration`.
+     *
+     * The keys are written when a spec's setup starts, so a spec that never starts (`xit`, a skipped
+     * suite, a label or focus filter) has none of them, and a spec whose beforeEach throws has
+     * `bodyMs` and `teardownMs` at 0. The three don't add up to `totalDuration`: the rest is the
+     * runner's own work around them.
+     *
+     * A catch-free try/finally takes the time, so a step that throws (a failed expectation, an error,
+     * skip()) is still timed and its exception continues unchanged.
+     */
+    public any function runBeforeEachClosures(required suite, required spec) {
+        local.phase = $startSpecPhase(spec = arguments.spec, name = "setup", first = true);
+        try {
+            super.runBeforeEachClosures(arguments.suite, arguments.spec);
+            local.phase.completed = true;
+        } finally {
+            $endSpecPhase(spec = arguments.spec, phase = local.phase);
+        }
+        return this;
+    }
+
+    /**
+     * Times the spec body and its aroundEach wrappers as `bodyMs`. See runBeforeEachClosures().
+     */
+    public any function runAroundEachClosures(required suite, required spec) {
+        local.phase = $startSpecPhase(spec = arguments.spec, name = "body");
+        try {
+            super.runAroundEachClosures(arguments.suite, arguments.spec);
+            local.phase.completed = true;
+        } finally {
+            $endSpecPhase(spec = arguments.spec, phase = local.phase);
+        }
+        return this;
+    }
+
+    /**
+     * Times all afterEach closures as `teardownMs`. See runBeforeEachClosures().
+     */
+    public any function runAfterEachClosures(required suite, required spec) {
+        local.phase = $startSpecPhase(spec = arguments.spec, name = "teardown", last = true);
+        try {
+            super.runAfterEachClosures(arguments.suite, arguments.spec);
+            local.phase.completed = true;
+        } finally {
+            $endSpecPhase(spec = arguments.spec, phase = local.phase);
+        }
+        return this;
+    }
+
+    /**
+     * Internal. Starts timing one phase of a spec and returns the phase to hand to $endSpecPhase().
+     * The first phase puts the timing keys on the spec's stats (TestResult.startSpecStats() leaves a
+     * reference to them on the spec definition as `$stats`).
+     *
+     * When the run asked for SQL counts (see $specSqlCountsEnabled()), the phase also gets a query
+     * recorder of its own on the request's recorder stack, the one recordQueries() uses. It counts
+     * what that recorder sees: statements the model layer sends. Raw `QueryExecute()` / `cfquery`
+     * calls, transaction control, statements a request query cache answered and requests made through
+     * a TestClient are not counted. The model layer reports a statement before it runs it and takes
+     * no time, so there is a count for each phase and no SQL time.
+     *
+     * @spec The spec definition runSpec() passes to the lifecycle steps.
+     * @name "setup", "body" or "teardown": the prefix of the phase's keys.
+     * @first True for the phase that starts a spec.
+     * @last True for the phase that ends a spec.
+     */
+    public struct function $startSpecPhase(required any spec, required string name, boolean first = false, boolean last = false) {
+        var phase = {
+            name = arguments.name,
+            first = arguments.first,
+            last = arguments.last,
+            completed = false,
+            recorderId = "",
+            startedAt = 0
+        };
+        // Nothing here may fail a spec: a phase that can't be set up is just not reported.
+        try {
+            var counting = $specSqlCountsEnabled();
+            if (arguments.first && IsStruct(arguments.spec) && StructKeyExists(arguments.spec, "$stats")) {
+                var stats = arguments.spec.$stats;
+                // Bracket notation keeps the keys' case in the JSON report on every engine.
+                stats["setupMs"] = 0;
+                stats["bodyMs"] = 0;
+                stats["teardownMs"] = 0;
+                if (counting) {
+                    stats["sqlCount"] = 0;
+                    stats["setupSqlCount"] = 0;
+                    stats["bodySqlCount"] = 0;
+                    stats["teardownSqlCount"] = 0;
+                }
+            }
+            if (counting) {
+                phase.recorderId = $startSpecPhaseRecorder();
+            }
+        } catch (any e) {
+        }
+        phase.startedAt = GetTickCount();
+        return phase;
+    }
+
+    /**
+     * Internal. Ends a phase started with $startSpecPhase(): adds its milliseconds, and its SQL count
+     * when it recorded one, to the spec's stats. Called from a finally, so it runs when the phase
+     * threw as well. The phase that ends the spec (teardown, or a setup that threw) takes the `$stats`
+     * reference off the spec definition again.
+     */
+    public void function $endSpecPhase(required any spec, required struct phase) {
+        var elapsed = GetTickCount() - arguments.phase.startedAt;
+        // As in $startSpecPhase(): timing must not replace the exception of a phase that threw.
+        try {
+            var sqlCount = -1;
+            if (Len(arguments.phase.recorderId)) {
+                sqlCount = ArrayLen($stopSpecPhaseRecorder(arguments.phase.recorderId));
+            }
+            if (!IsStruct(arguments.spec) || !StructKeyExists(arguments.spec, "$stats")) {
+                return;
+            }
+            var stats = arguments.spec.$stats;
+            stats[arguments.phase.name & "Ms"] = elapsed;
+            if (sqlCount >= 0) {
+                stats[arguments.phase.name & "SqlCount"] = sqlCount;
+                stats["sqlCount"] = (StructKeyExists(stats, "sqlCount") ? stats.sqlCount : 0) + sqlCount;
+            }
+            if (arguments.phase.last || (arguments.phase.first && !arguments.phase.completed)) {
+                StructDelete(arguments.spec, "$stats");
+            }
+        } catch (any e) {
+        }
+    }
+
+    /**
+     * Internal. Whether this run counts the SQL statements of each spec: the test runner URL carries
+     * `sqlCounts=true` (`wheels test --sql-counts` sends it). Off by default, because counting puts a
+     * recorder on the request's stack for the whole run, and the model layer then builds a text for
+     * every statement it sends.
+     */
+    public boolean function $specSqlCountsEnabled() {
+        if (!IsStruct(url) || !StructKeyExists(url, "sqlCounts") || !IsBoolean(url.sqlCounts)) {
+            return false;
+        }
+        return url.sqlCounts ? true : false;
+    }
+
+    /**
+     * Internal. Puts a query recorder for one spec phase on the request's recorder stack and returns
+     * its id, or "" when the request has no `request.wheels` to hold the stack (a spec may be testing
+     * that). The recorder is marked `specPhase`, and its id is kept in `request.$wheelsSpecPhaseRecorders`
+     * until $stopSpecPhaseRecorder() takes it off.
+     */
+    public string function $startSpecPhaseRecorder() {
+        if (!StructKeyExists(request, "wheels")) {
+            return "";
+        }
+        if (!StructKeyExists(request.wheels, "$queryRecorders")) {
+            request.wheels.$queryRecorders = [];
+        }
+        if (!StructKeyExists(request, "$wheelsSpecPhaseRecorders")) {
+            request.$wheelsSpecPhaseRecorders = {};
+        }
+        $sweepSpecPhaseRecorders();
+        local.id = CreateUUID();
+        request.$wheelsSpecPhaseRecorders[local.id] = true;
+        ArrayAppend(request.wheels.$queryRecorders, {id = local.id, dataSource = "", queries = [], specPhase = true});
+        return local.id;
+    }
+
+    /**
+     * Internal. Takes a spec phase's recorder off the request's stack and returns what it recorded.
+     */
+    public array function $stopSpecPhaseRecorder(required string id) {
+        if (StructKeyExists(request, "$wheelsSpecPhaseRecorders")) {
+            StructDelete(request.$wheelsSpecPhaseRecorders, arguments.id);
+        }
+        return $stopQueryRecorder(arguments.id);
+    }
+
+    /**
+     * Internal. Takes spec-phase recorders that no running phase owns off the request's stack. A spec
+     * that copies `request.wheels` in one phase and puts the copy back in a later one brings back a
+     * copy of a recorder whose phase has ended; left on the stack, it would record every statement of
+     * the rest of the run.
+     */
+    public void function $sweepSpecPhaseRecorders() {
+        for (local.i = ArrayLen(request.wheels.$queryRecorders); local.i >= 1; local.i--) {
+            local.recorder = request.wheels.$queryRecorders[local.i];
+            if (
+                IsStruct(local.recorder)
+                && StructKeyExists(local.recorder, "specPhase")
+                && !StructKeyExists(request.$wheelsSpecPhaseRecorders, local.recorder.id)
+            ) {
+                ArrayDeleteAt(request.wheels.$queryRecorders, local.i);
+            }
+        }
     }
 
     /**

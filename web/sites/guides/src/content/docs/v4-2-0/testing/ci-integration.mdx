@@ -119,7 +119,7 @@ A filtered run that names a directory the runner doesn't recognize silently runs
 | `--ci` | GitHub Actions `::error` annotations per failure, on top of the non-zero exit code |
 | `--verbose` / `-v` | Full bundle → suite → spec tree with the default reporter |
 
-Without the CLI, `?format=json` on the runner URL gives you the same document to post-process. If you want PR annotations on the "Files changed" tab, emit JUnit XML from the JSON and feed it to `EnricoMi/publish-unit-test-result-action`.
+Without the CLI, `?format=json` on the runner URL gives you the same document to post-process. Each spec in it has a `totalDuration` and, for bundles that extend `wheels.WheelsTest`, `setupMs`, `bodyMs` and `teardownMs`; add `&sqlCounts=true` (or `--sql-counts`) for per-spec SQL statement counts. [Finding slow specs](/v4-2-0/testing/running-tests-locally/#finding-slow-specs) lists the keys. If you want PR annotations on the "Files changed" tab, emit JUnit XML from the JSON and feed it to `EnricoMi/publish-unit-test-result-action`.
 
 ## Browser test gating in CI
 
@@ -201,6 +201,56 @@ Drop the flag as soon as the underlying tests are fixed, so failures block again
 ## Caching
 
 Beyond Playwright (above): on the CLI path, the runtime home is `~/.wheels` (Lucee Express downloads ~60MB on first start); on the CommandBox path, CommandBox caches engines under `~/.CommandBox`. Both are cacheable with `actions/cache@v4` keyed on a version file, though on hosted runners the win is modest — measure before adding cache complexity.
+
+## Test database template
+
+<Aside type="note">
+  This is the foundation for parallel test workers, not a finished feature. `wheels test` does not use it yet and has no `--workers` option: today's behaviour (`tests/populate.cfm` migrating the `<datasource>_test` database on every run) is unchanged. The component below is what a later release will call to give each worker its own database.
+</Aside>
+
+An empty test database replays every migration, and a suite split across several databases pays that once per database. `wheels.wheelstest.DatabaseTemplate` builds the schema once, in a **template** database, and makes each test database a copy of it:
+
+```cfm title="building a test database from the template"
+template = new wheels.wheelstest.DatabaseTemplate(dataSource = "myapp_test_template");
+
+prepared = template.prepare();              // migrates the template when it is out of date
+writeOutput(prepared.message);              // "up to date" / "applied 2 new migration(s)" / "rebuilt from empty"
+
+template.cloneTo(target = "myapp_test_2");  // create or replace myapp_test_2 as a copy
+```
+
+`dataSource` is a datasource you register for the template database, and that database starts out empty. `cloneTo()` takes a database **name**, not a datasource: for SQLite the file next to the template's (`db/test_template.sqlite` to `db/test_2.sqlite`), for PostgreSQL a database on the same server. Pass `verifyDataSource = "myapp_test_2"` to have the copy read back through the datasource your tests will use.
+
+### When the template is refreshed
+
+Nobody refreshes the template by hand. `prepare()` fingerprints the migration files (file name plus a content hash each) and compares that with the manifest stored in the template:
+
+| Migration files, compared with the template | `prepare()` does | `action` |
+|---|---|---|
+| Same files, same content | Nothing | `unchanged` |
+| Only new files, all sorting after the ones already applied | Runs the migrator, which applies just the new files | `appended` |
+| An applied file changed or was removed, or a new file sorts before an applied one | Empties the template and runs every migration | `rebuilt` |
+| The previous `prepare()` failed or was interrupted | Empties the template and runs every migration | `rebuilt` |
+
+The manifest is a table inside the template database (`wheels_test_template_manifest`), so it travels with the schema it describes: a CI cache that restores the database restores the manifest with it, and every copy carries the fingerprint it was made from. Migrations are run by the regular migrator; only files it would run (`<version>_<name>.cfc`) are fingerprinted.
+
+### Database support
+
+| Database | How a copy is made |
+|---|---|
+| SQLite | A snapshot of the template file (`VACUUM INTO`) written over the target file |
+| PostgreSQL | `CREATE DATABASE <target> TEMPLATE <template>` |
+| MySQL, SQL Server, Oracle, H2, CockroachDB, YugabyteDB | Not supported: `Wheels.TestDatabaseTemplateUnsupported` |
+
+Catch `Wheels.TestDatabaseTemplateUnsupported` and migrate the test database directly, as `tests/populate.cfm` does today. CockroachDB and YugabyteDB speak the PostgreSQL protocol but are not assumed to copy a database the same way, so they are turned away too.
+
+Things to know before you rely on it:
+
+- **Names are restricted on purpose.** The template database's name must end in `_template`, and a copy must be named after it: `myapp_test_template` can only be copied to `myapp_test` or `myapp_test_<anything>`. Names are limited to letters, digits and underscores. `prepare()` only empties a database that carries the manifest table or holds nothing at all.
+- **PostgreSQL copies a database only when nobody else is connected to it.** A second session on the template (or on a target being replaced) fails the copy with `Wheels.TestDatabaseTemplateBusy`. Nothing is disconnected for you.
+- **SQLite cannot see who has the target file open.** The copy is refused with `Wheels.TestDatabaseTemplateBusy` when the target has a `-journal`, `-wal` or `-shm` file next to it; otherwise the file is overwritten in place. Don't clone onto a database that a running test process is using.
+- **Migrations must go through the migrator.** `prepare()` points the migrator at the template for one call. A migration that writes through a model or a bare `queryExecute()` without a datasource still writes to the application's datasource, not the template.
+- **A rebuild starts from nothing.** On PostgreSQL every non-system schema is dropped, so an extension the migrations need has to be created by a migration.
 
 ## Common CI failures
 

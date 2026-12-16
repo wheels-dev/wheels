@@ -29,7 +29,7 @@ Every test type in Wheels — model, controller, view, integration, functional, 
 
 The trigger conditions live in `vendor/wheels/tests/runner.cfm`. The runner reads `url.populate` — defaulting to `true` when the param is missing — and also checks whether the core tables already exist. Populate runs when `url.populate` is truthy *or* when a sentinel table (`c_o_r_e_authors` in the framework's own suite) is missing from the database. In practice that means a fresh `wheels test` always populates; passing `?populate=false` in a URL invocation skips the drop-and-recreate but still runs if the schema is missing.
 
-This is a significant departure from Rails or Laravel, where the framework wraps each test in a transaction and rolls back. Wheels sets `application.wheels.transactionMode = "none"` in `runner.cfm`, so writes during a test run persist across specs. The two mechanisms you have for isolation are: (1) make `populate.cfm` idempotent so re-running it always resets the world, and (2) wrap destructive specs in a manual `transaction { ... }` block that rolls back.
+By default this is a significant departure from Rails or Laravel, where the framework wraps each test in a transaction and rolls back. Wheels sets `application.wheels.transactionMode = "none"` in `runner.cfm`, so writes during a test run persist across specs. The mechanisms you have for isolation are: (1) make `populate.cfm` idempotent so re-running it always resets the world, (2) opt a spec file in to [per-spec transaction isolation](#per-spec-isolation--thisisolation), and (3) wrap a single destructive spec in a manual `transaction { ... }` block that rolls back.
 
 <Aside type="note" title="Isolated test application">
   On apps whose `Application.cfc` includes `vendor/wheels/events/testcontext.cfm` after `config/app.cfm` (`wheels new` and this repo's demo app do), the web runner binds a **separate CFML application name** (`<this.name>_wheelsTest`). Test settings and path swaps apply only to that isolated scope — concurrent normal requests keep the live `application.wheels`. The runner URLs bind it: `/wheels/core/tests`, `/wheels/app/tests`, and the `testbox` / `tests_testbox` runner paths (matched case-insensitively, anchored at the start of the path). On an app that has the include, a test runner reached through a route that does **not** bind the isolated scope — a custom route the path match doesn't cover — is refused with a `409` naming the canonical runner path, rather than running specs against the live application. TestClient and browser specs send `X-Wheels-Test-Context` (and a `WHEELS_TEST_CONTEXT` cookie) so fixture HTTP stays on the isolated app. Existing apps that have not applied the include still swap the live scope under the [#3373](https://github.com/wheels-dev/wheels/pull/3373) named lock; add the include to opt in. Until they do, a run that uses the test database switches the live application's datasource for the whole run, so other requests to the app read and write the test database meanwhile; the runner logs a warning to `wheels.log` when that happens, and `wheels upgrade check` flags the missing include. See [#3374](https://github.com/wheels-dev/wheels/issues/3374).
@@ -107,9 +107,54 @@ runSql("
 
 Two things to notice. First, every call goes through native `queryExecute(...)` rather than a bare `execute(...)` — there is no global `execute()` in a plain `.cfm` include, and none on `application.wo` either; `execute()` exists only inside migration CFCs. That's the scope gotcha (covered below). Second, the schema uses SQLite-flavoured syntax (`AUTOINCREMENT`, `TEXT`) because SQLite is the inner-loop reference platform for Wheels 4.0 tests.
 
+## Per-spec isolation — `this.isolation`
+
+A spec file can ask the runner to roll back everything each of its specs writes. Set `this.isolation` in the component body:
+
+```cfm title="illustrative — do not type"
+component extends="wheels.WheelsTest" {
+
+    this.isolation = "transaction";
+
+    function run() {
+        describe("Post creation", () => {
+            beforeEach(() => {
+                variables.author = model("User").create(firstName="Ada", lastName="Lovelace");
+            });
+
+            it("creates a post", () => {
+                var post = model("Post").create(userId=variables.author.id, title="Temp", body="B");
+                expect(post.valid()).toBeTrue();
+                expect(model("Post").count(where="title='Temp'", reload=true)).toBe(1);
+            });
+
+            it("starts clean", () => {
+                // The post and the author the previous spec created are gone.
+                expect(model("Post").count(where="title='Temp'", reload=true)).toBe(0);
+            });
+        });
+    }
+}
+```
+
+Each spec then runs inside one database transaction, together with its `beforeEach` and `afterEach` closures, and the runner rolls that transaction back when the spec ends, whether it passed, failed or errored. There is no cleanup to write, and no spec sees another spec's rows. The setting is per file and off by default: a file that does not set it behaves exactly as before. The supported values are `"transaction"` and `"none"`; any other value reports every spec in the file as an error without running it.
+
+Model writes inside the spec behave as they do in your application. A `save()`, `create()`, `update()` or `delete()` that would have opened its own transaction runs behind a savepoint of the spec's transaction instead. If it fails (a callback returns `false`, or it throws), only its own writes are undone and the rows the spec created earlier stay. `afterCommit` and `afterRollback` callbacks fire when that write's own transaction would have committed or rolled back.
+
+The rollback only reaches what happens on the spec's own connection, inside its transaction. Keep the default, and clean up yourself, for a spec that depends on any of these:
+
+- **Requests made through `$testClient()`** and **threads the spec starts.** Each runs on a connection of its own. It cannot see the spec's uncommitted rows, and what it writes is committed.
+- **Code that commits explicitly.** On Lucee, Adobe ColdFusion and RustCFML a `transaction action="commit"` in the code under test commits the spec's transaction up to that point, so the rows written before it stay. Only BoxLang keeps a nested block's commit inside the outer transaction. A nested `transaction { ... }` block that ends without an explicit commit joins the spec's transaction on every engine.
+- **Rows created in `beforeAll`.** It runs once, before any spec's transaction opens.
+- **Statements the database commits by itself.** DDL (`CREATE TABLE`, `ALTER TABLE`) ends the transaction on MySQL and Oracle.
+- **Suites declared with `asyncAll`.** Their specs run in threads; the runner reports them as errors rather than run them without isolation.
+- **Two datasources in one spec on Adobe ColdFusion**, which allows one datasource per transaction.
+
+Two more things to know. Identity and sequence values are not rolled back, so do not assert on specific generated ids. And on PostgreSQL-family databases a statement that fails aborts the transaction until it is rolled back: a failing model write recovers by itself (the savepoint), but after a raw `queryExecute()` that is expected to fail the spec has to roll back to a savepoint of its own before it can query again.
+
 ## Per-spec isolation — the manual pattern
 
-When a spec's writes would confuse later specs, wrap the work in a transaction and roll back at the end. The pattern is a `try/finally` around the assertions so rollback still runs if an expectation fails:
+For a single spec in a file that otherwise keeps the default, wrap the work in a transaction and roll back at the end. The pattern is a `try/finally` around the assertions so rollback still runs if an expectation fails:
 
 ```cfm {test:compile} title="tests/specs/models/PostCreateSpec.cfc"
 component extends="wheels.WheelsTest" {
@@ -228,7 +273,7 @@ Target your reference platform. Wheels 4.0's inner-loop tests run on SQLite, so 
 - Drop tables in reverse dependency order (children first, parents last)
 - Seed timestamps with `CURRENT_TIMESTAMP` for cross-engine safety (`NOW()` fails on SQLite and SQL Server)
 - Use factory functions for per-spec data that varies; keep populate for the stable baseline
-- Transaction-wrap specs that would otherwise leak state (`transaction { ... transaction action="rollback"; }`)
+- Set `this.isolation = "transaction"` on spec files whose specs only write through their own connection; transaction-wrap single specs elsewhere (`transaction { ... transaction action="rollback"; }`)
 - Put test-only models at `tests/_assets/models/` and set `modelPath` in the test bootstrap
 - Prefix framework calls with `application.wo.` inside `.cfm` includes — it's the scope gotcha every time
 

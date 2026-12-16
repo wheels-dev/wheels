@@ -14,6 +14,7 @@ Your app's specs live under `tests/specs/` and run through the framework's built
 
 - Running the suite with the wheels CLI — and without it
 - Filtering by directory or a single spec, in both paths
+- Rerunning only the spec files that failed last time
 - How the test database behaves
 - The common failure modes and their fixes
 
@@ -37,6 +38,12 @@ wheels test --filter=controllers
 wheels test --filter=UserSpec
 wheels test --filter=tests.specs.models.UserSpec
 
+# Rerun only the spec files that failed last time
+wheels test --failed
+
+# Run everything, with last time's failures first
+wheels test --failed-first
+
 # Pick a reporter — simple (default), json, tap
 wheels test --reporter=tap
 
@@ -44,11 +51,27 @@ wheels test --reporter=tap
 wheels test --ci
 ```
 
-The supported flags are `--filter=<dir>`, `--reporter=<simple|json|tap>`, `--verbose` / `-v`, `--ci`, `--no-test-db` (don't auto-swap to the `<datasource>_test` test database), `--base-path=<path>` (URL prefix for subfolder-mounted apps — auto-derived from `WHEELS_SUBPATH` or `set(subpath=...)` when omitted), and `--test-timeout=<seconds>` (how long to wait for the suite, default 900; also `WHEELS_TEST_TIMEOUT`). A positional argument acts as the filter. There's also `--core` (with `--db=`) for running the framework's own suite — see [the framework-testing page](/v4-2-0/contributing/running-framework-tests/).
+The supported flags are `--filter=<dir>`, `--failed`, `--failed-first`, `--reporter=<simple|json|tap>`, `--verbose` / `-v`, `--ci`, `--no-test-db` (don't auto-swap to the `<datasource>_test` test database), `--base-path=<path>` (URL prefix for subfolder-mounted apps — auto-derived from `WHEELS_SUBPATH` or `set(subpath=...)` when omitted), `--test-timeout=<seconds>` (how long to wait for the suite, default 900; also `WHEELS_TEST_TIMEOUT`), and `--slowest=<N>` with `--sql-counts` (see [Finding slow specs](#finding-slow-specs)). A positional argument acts as the filter. There's also `--core` (with `--db=`) for running the framework's own suite — see [the framework-testing page](/v4-2-0/contributing/running-framework-tests/).
 
 <Aside type="note" title="The test database">
 By default `wheels test` swaps your app onto a test copy of its datasource (`<datasource>_test` — for a fresh `wheels new` app that's the `db/test.sqlite` file scaffolded next to `db/development.sqlite`). First run against an empty test DB, the framework includes `tests/populate.cfm` so you can build schema and fixtures; subsequent runs reuse it. Pass `--no-test-db` to run against your development database instead.
 </Aside>
+
+### Rerunning only what failed
+
+On a large suite the slow part of fixing a failure is waiting for every other spec. `wheels test` remembers the outcome of each bundle (one spec file) from the last run in `tests/.wheelstest/last-run.json`, and two flags use it:
+
+```bash title="your shell — in your app root"
+wheels test                  # full run: three spec files fail
+wheels test --failed         # reruns only those three
+wheels test --failed         # after a fix: only the ones still failing
+wheels test --failed-first   # the whole suite again, the old failures first
+```
+
+- **`--failed`** reruns only the bundles that failed or errored in the last recorded run. Add `--filter=models` to keep it to one directory. If there is no recorded run it stops with an error, and if no failure is recorded it prints a notice and runs nothing. It never runs the full suite on its own.
+- **`--failed-first`** runs everything in scope but starts with the recorded failures, so a spec that is still broken shows up in the first seconds.
+
+A filtered run updates only the bundles it ran, so the record stays complete while you work in one directory. The file is local state and is ignored by git. The full behaviour, including the runner parameters behind the flags, is in the [`wheels test` reference](/v4-2-0/command-line-tools/wheels-commands/testing/#rerunning-failures).
 
 ## Without the wheels CLI
 
@@ -80,9 +103,54 @@ An unrecognized `directory=` value is ignored and the **full** suite runs instea
 | By directory | `wheels test models` | `&directory=tests.specs.models` |
 | One category of many | `wheels test --filter=controllers` | `&directory=tests.specs.controllers` |
 | One spec file | `wheels test --filter=UserSpec` | `&directory=tests.specs.models.UserSpec` |
+| Last run's failures | `wheels test --failed` | `&onlyBundles=tests.specs.models.UserSpec,tests.specs.models.PostSpec` |
+| Last run's failures first | `wheels test --failed-first` | `&firstBundles=tests.specs.models.UserSpec` |
 | Skip in source | `xdescribe(...)` / `xit(...)` — built into WheelsTest | same |
 
-WheelsTest doesn't ship tag-based include/exclude filtering at this release; directory or single-file filtering plus `xdescribe`/`xit` in the spec source is the supported granularity.
+WheelsTest doesn't ship tag-based include/exclude filtering at this release; directory, single-file or named-bundle filtering plus `xdescribe`/`xit` in the spec source is the supported granularity.
+
+## Finding slow specs
+
+Every spec in the JSON report has a `totalDuration` in milliseconds. For a spec bundle that extends `wheels.WheelsTest`, the report also says where inside the spec that time went:
+
+| Key | Milliseconds spent in |
+|-----|-----------------------|
+| `setupMs` | every `beforeEach` closure that applies to the spec, outermost `describe` first |
+| `bodyMs` | the spec's own body, including any `aroundEach` wrappers |
+| `teardownMs` | every `afterEach` closure that applies to the spec |
+
+`wheels test --slowest=<N>` prints the N slowest specs with that split after the normal summary, then how the time divides across all timed specs:
+
+```bash title="your shell — in your app root"
+wheels test --slowest=3
+```
+
+```txt title="output — captured on Lucee 7.0.5.41, a scratch app with one four-spec bundle (one xit)"
+Running app tests (liveapp_test)...
+3 passed, 1 skipped (0.39s)
+  Skipped (1): (no reason given)
+
+Slowest 3 of 3 specs (ms):
+   total   setup    body  teardown  spec
+     154      38      90        26  tests.specs.functional.OrderSpec > Order > rejects an empty cart
+     132      25      83        24  tests.specs.functional.OrderSpec > Order > totals its line items
+      98      48      25        25  tests.specs.functional.OrderSpec > Order > lists open orders
+Time by phase across 3 timed specs: setup 111 ms (29%), body 198 ms (52%), teardown 75 ms (20%)
+```
+
+A large `setupMs` on most specs usually means a `beforeEach` rebuilds data that could be built once in `beforeAll` or in `tests/populate.cfm`. See [Fixtures & Test Data](/v4-2-0/testing/fixtures-and-test-data/).
+
+`--sql-counts` adds the `sql` column. It sends `sqlCounts=true` to the runner, which then counts the SQL statements each spec sends and adds four more keys to the spec's entry: `sqlCount` (the whole spec) and `setupSqlCount`, `bodySqlCount` and `teardownSqlCount` (each phase). Without the CLI, add `&sqlCounts=true` to the runner URL yourself.
+
+What to know when you read the numbers:
+
+- **The three phase keys don't add up to `totalDuration`.** The difference is the runner's own work around the spec.
+- **A spec that never started has none of the keys**, for example an `xit`. A spec whose `beforeEach` throws has `bodyMs` and `teardownMs` at `0`, because neither ran.
+- **Bundles that don't extend `wheels.WheelsTest` have no phase keys.** `--slowest` still lists their specs by `totalDuration`, with a dash in the phase columns.
+- **SQL counts cover the model layer only.** They count what [`recordQueries()`](/v4-2-0/testing/model-tests/) counts: statements sent by finders, saves, deletes and the other model methods. Raw `QueryExecute()` and `cfquery` calls, transaction control, a finder answered from the per-request query cache, and requests made through the test client are not counted.
+- **There is a statement count, not a SQL time.** The model layer reports each statement before it runs it, so the time a statement took isn't known.
+- **SQL counting is off unless you ask for it**, because it makes the model layer build a text for every statement during the run.
+- **`--slowest` prints with the default `simple` reporter only.** With `--reporter=json` or `--reporter=tap` the output stays machine-readable; read the keys from the JSON instead.
 
 ## Common failure modes
 

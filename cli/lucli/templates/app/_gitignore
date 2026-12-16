@@ -42,6 +42,8 @@ settings.xml
 # Test output
 /test-output/
 /test-artifacts/
+# Last-run results written by wheels test (used by --failed and --failed-first)
+/tests/.wheelstest/
 
 # OS files
 .DS_Store
