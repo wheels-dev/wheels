@@ -20,6 +20,6 @@ jobs:
     name: Auto-Label PR
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/labeler@v6
+      - uses: actions/labeler@v7
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
