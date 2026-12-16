@@ -180,10 +180,12 @@
     // silently swapped for the default, so a green total from the wrong scope
     // is detectable downstream instead of looking like a clean run (issue #3083).
     local.scopeResolver = new wheels.tests._assets.dispatch.TestDirectoryResolver();
+    // One pattern for the directory scope and for bundle selection below.
+    local.scopeAllowlist = "^(wheels\.tests|vendor\.[a-z0-9][a-z0-9\-]*\.tests)(\.[a-zA-Z0-9_]+)*$";
     local.testScope = local.scopeResolver.resolveScope(
         url = url,
         defaultDirectory = "wheels.tests.specs",
-        allowlistPattern = "^(wheels\.tests|vendor\.[a-z0-9][a-z0-9\-]*\.tests)(\.[a-zA-Z0-9_]+)*$"
+        allowlistPattern = local.scopeAllowlist
     );
     local.testDirectory = local.testScope.resolved;
 
@@ -209,6 +211,38 @@
     // Count discovered bundles before any shard selection, so the 0-bundle
     // "green single-file" trap stays detectable (issue #3083).
     local.bundlesDiscovered = ArrayLen(local.sortedArray)
+
+    // ── Optional explicit bundle selection ──────────────────────────────────
+    // Contract shared with tests/app-runner.cfm through BundleSelection:
+    //   ?onlyBundles=a.b.C,d.e.F   run only those bundles of the discovered scope
+    //   ?firstBundles=a.b.C        run those first, then the rest
+    //   ?bundleSelectionFile=1     tests/.wheelstest/bundle-selection.json
+    // Names must pass the directory allowlist, and only bundles discovered above
+    // can be selected. Without these inputs nothing changes.
+    local.bundleSelector = new wheels.wheelstest.BundleSelection();
+    local.bundlesNotFound = [];
+    try {
+        local.bundleSelection = local.bundleSelector.parse(
+            requestUrl = url,
+            allowlistPattern = local.scopeAllowlist
+        );
+        local.bundleSelected = local.bundleSelector.select(
+            bundles = local.sortedArray,
+            selection = local.bundleSelection
+        );
+        local.sortedArray = local.bundleSelected.bundles;
+        local.bundlesNotFound = local.bundleSelected.notFound;
+    } catch (Wheels.InvalidBundleSelection e) {
+        application.wo.$header(statuscode = "400");
+        application.wo.$content(type = "application/json");
+        writeOutput(SerializeJSON({
+            "success" = false,
+            "error" = "Invalid bundle selection",
+            "detail" = e.message,
+            "bundlesNotFound" = ListToArray(e.detail)
+        }));
+        abort;
+    }
 
     // ── Optional deterministic shard selection ──────────────────────────────
     // Contract shared with tests/app-runner.cfm through ShardRequest:
@@ -242,15 +276,26 @@
         }));
         abort;
     }
+    // ?firstBundles=...: move those bundles to the front of what runs.
+    local.sortedArray = local.bundleSelector.prioritize(
+        bundles = local.sortedArray,
+        selection = local.bundleSelection
+    );
     testBox.setBundles(local.sortedArray)
 
-    // `bundlesSelected` is this shard's slice of the discovered set (equal to
-    // bundlesDiscovered when sharding is off).
+    // `bundlesSelected` is the selected slice of the discovered set: this shard,
+    // and/or the onlyBundles list (equal to bundlesDiscovered when neither is used).
     local.bundlesSelected = ArrayLen(local.sortedArray)
     local.scopeWarnings = local.scopeResolver.scopeWarnings(
         scope = local.testScope,
         bundlesDiscovered = local.bundlesDiscovered
     )
+    if (ArrayLen(local.bundlesNotFound)) {
+        ArrayAppend(
+            local.scopeWarnings,
+            local.bundleSelector.notFoundWarning(notFound = local.bundlesNotFound)
+        );
+    }
 
     // ── Concurrency guard (issue #3025) + isolated app (issue #3374) ──
     // The swap→run→restore window below mutates application.wheels
@@ -441,7 +486,8 @@
                         shard = {
                             bundlesSelected = local.bundlesSelected,
                             shardCount = local.shardCount,
-                            shardIndex = local.shardIndex
+                            shardIndex = local.shardIndex,
+                            bundlesNotFound = local.bundlesNotFound
                         }
                     ))
                 }
