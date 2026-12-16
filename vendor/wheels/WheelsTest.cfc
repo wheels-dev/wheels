@@ -251,6 +251,12 @@ component extends="wheels.wheelstest.system.BaseSpec" {
             arguments.testResults.incrementSpecStat(type = "error", stats = specStats);
         } finally {
             arguments.testResults.endStats(specStats);
+            // Wheels: this path never reaches BaseSpec.runSpec(), so its finally does not run.
+            // startSpecStats() still attached `$stats` to the spec definition here; remove it
+            // when the spec ends, as every other path does.
+            if (IsStruct(arguments.spec)) {
+                StructDelete(arguments.spec, "$stats");
+            }
         }
         return this;
     }

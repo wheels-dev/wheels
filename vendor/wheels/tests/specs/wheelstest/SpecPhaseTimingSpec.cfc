@@ -20,6 +20,7 @@ component extends="wheels.WheelsTest" {
 		timingFixtureFilteredRun();
 		plainBddFixtureRun();
 		unitStyleFixtureRun();
+		isolationProblemFixtureRun();
 	}
 
 	function run() {
@@ -120,6 +121,15 @@ component extends="wheels.WheelsTest" {
 				// calls the BDD lifecycle hooks that used to be the only cleanup.
 				var outcome = unitStyleFixtureRun();
 				expect(outcome.ended.started).toBe(2);
+				expect(outcome.ended.statsLeftBehind).toBe(0);
+			});
+
+			it("takes the stats reference off an isolation-problem error spec", () => {
+				// SpecIsolationInvalidFixture has an unknown this.isolation: WheelsTest.runSpec()
+				// reports the spec as an error through $reportSpecIsolationProblem() WITHOUT
+				// calling super.runSpec(), so BaseSpec.runSpec()'s finally never runs.
+				var outcome = isolationProblemFixtureRun();
+				expect(outcome.ended.started).toBe(1);
 				expect(outcome.ended.statsLeftBehind).toBe(0);
 			});
 
@@ -296,6 +306,10 @@ component extends="wheels.WheelsTest" {
 
 	private struct function unitStyleFixtureRun() {
 		return fixtureBundleRun("wheels.tests.resources.wheelstest.UnitStyleFixture");
+	}
+
+	private struct function isolationProblemFixtureRun() {
+		return fixtureBundleRun("wheels.tests.resources.wheelstest.SpecIsolationInvalidFixture");
 	}
 
 	/**
