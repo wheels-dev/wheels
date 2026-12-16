@@ -110,6 +110,151 @@ component extends="wheels.wheelstest.system.BaseSpec" {
     }
 
     /**
+     * Runs one spec. Overrides the engine's runSpec() to give a bundle per-spec database
+     * isolation when it asks for it in its pseudo-constructor:
+     *
+     *   component extends="wheels.WheelsTest" {
+     *       this.isolation = "transaction";
+     *
+     * The spec then runs inside one database transaction, together with its beforeEach and
+     * afterEach closures, and the transaction is rolled back when the spec ends, pass or fail.
+     * Rows the spec creates need no cleanup and are never seen by another spec. Without the
+     * setting (or with "none") nothing changes: the engine's runSpec() runs as it is.
+     *
+     * Model writes inside the spec behave as they do in the application. Each one that would
+     * have opened a transaction runs behind a savepoint instead ($specTransactionUnit() in
+     * model/transactions.cfm), so a failed save undoes its own writes and leaves the spec's
+     * earlier rows alone.
+     *
+     * What the rollback cannot reach: writes made on another connection (a thread the spec
+     * starts, a request made through $testClient()), writes the code under test commits itself
+     * with `transaction action="commit"`, rows created in beforeAll, and statements the database
+     * commits by itself (DDL on MySQL and Oracle). Specs that need any of those keep the default.
+     *
+     * Same signature and access as BaseSpec.runSpec(), which Adobe CF requires of an override.
+     */
+    function runSpec(
+        required spec,
+        required suite,
+        required testResults,
+        required suiteStats,
+        required runner
+    ) {
+        var isolationMode = $specIsolation();
+        // No isolation asked for, or a spec's transaction is already open around this one (a
+        // spec that itself runs a bundle): that transaction covers this spec too.
+        if (isolationMode == "none" || $specTransactionOpen()) {
+            return super.runSpec(argumentCollection = arguments);
+        }
+        var isolationProblem = $specIsolationProblem(mode = isolationMode, suite = arguments.suite);
+        if (Len(isolationProblem)) {
+            return $reportSpecIsolationProblem(
+                spec = arguments.spec,
+                suiteStats = arguments.suiteStats,
+                testResults = arguments.testResults,
+                message = isolationProblem
+            );
+        }
+        if (!StructKeyExists(request, "wheels")) {
+            request.wheels = {};
+        }
+        // The try has no catch clause on purpose: on BoxLang an abort skips a finally whose try
+        // has one (cross-engine invariant 22), and the rollback below must always run.
+        transaction {
+            try {
+                request.wheels.$specTransaction = true;
+                super.runSpec(argumentCollection = arguments);
+            } finally {
+                request.wheels.$specTransaction = false;
+                transaction action="rollback";
+            }
+        }
+        // Reads the spec made may be cached for this request, and the whole run is one request:
+        // drop them, or a later spec is served rows that were just rolled back.
+        request.wheels["$queryCache"] = {};
+        return this;
+    }
+
+    /**
+     * Internal. The isolation this bundle asked for through `this.isolation`, lower-cased;
+     * "none" when it is not set.
+     */
+    public string function $specIsolation() {
+        if (!StructKeyExists(this, "isolation") || !IsSimpleValue(this.isolation)) {
+            return "none";
+        }
+        local.mode = LCase(Trim(this.isolation));
+        return Len(local.mode) ? local.mode : "none";
+    }
+
+    /**
+     * Internal. True while a spec's own transaction is open in this request.
+     */
+    public boolean function $specTransactionOpen() {
+        return StructKeyExists(request, "wheels")
+            && StructKeyExists(request.wheels, "$specTransaction")
+            && IsBoolean(request.wheels.$specTransaction)
+            && request.wheels.$specTransaction;
+    }
+
+    /**
+     * Internal. Why a spec cannot run with the isolation its bundle asked for, or an empty
+     * string when it can. An `asyncAll` suite runs each spec in a thread of its own, while the
+     * marker a spec's transaction sets is shared by the whole request, so the two cannot be
+     * combined; a silent run without isolation would leave rows the bundle never cleans up.
+     */
+    public string function $specIsolationProblem(required string mode, required struct suite) {
+        if (arguments.mode != "transaction") {
+            return "this.isolation is set to '" & arguments.mode & "'. The supported values are 'transaction' and 'none'.";
+        }
+        if (
+            StructKeyExists(arguments.suite, "asyncAll")
+            && IsBoolean(arguments.suite.asyncAll)
+            && arguments.suite.asyncAll
+        ) {
+            return "this.isolation = 'transaction' cannot be combined with an asyncAll suite: its specs run in threads of their own, outside the spec's transaction.";
+        }
+        return "";
+    }
+
+    /**
+     * Internal. Records a spec as an error without running any of it (no beforeEach, no body),
+     * for a bundle whose isolation setting cannot be honoured. Mirrors the error branch of
+     * BaseSpec.runSpec(), which only runs once the spec is already under way.
+     */
+    public any function $reportSpecIsolationProblem(
+        required struct spec,
+        required struct suiteStats,
+        required any testResults,
+        required string message
+    ) {
+        var specStats = arguments.testResults.startSpecStats(arguments.spec, arguments.suiteStats);
+        // A struct, read without the `local.` prefix: a write through `local.` inside a catch
+        // does not persist on BoxLang (cross-engine invariant 11).
+        var failure = {error = {}};
+        try {
+            Throw(
+                type = "Wheels.SpecIsolationNotSupported",
+                message = arguments.message,
+                detail = "The spec was not run. Fix the bundle's this.isolation setting, or remove it to run without isolation."
+            );
+        } catch (any e) {
+            failure.error = e;
+        }
+        try {
+            specStats.status = "Error";
+            specStats.error = failure.error;
+            specStats.failMessage = failure.error.message;
+            specStats.failDetail = failure.error.detail;
+            specStats.failOrigin = failure.error.tagContext;
+            arguments.testResults.incrementSpecStat(type = "error", stats = specStats);
+        } finally {
+            arguments.testResults.endStats(specStats);
+        }
+        return this;
+    }
+
+    /**
      * Join a suffix onto the engine's temp directory with the separator
      * normalized. RustCFML's GetTempDirectory() omits the trailing slash
      * (Lucee and Adobe include it), so a bare concatenation produces a path
