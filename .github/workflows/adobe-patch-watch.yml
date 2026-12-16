@@ -15,7 +15,11 @@ name: Adobe current-patch watch
 # tools/docker/adobe-patch-known-bad.json. A listed patch reports KNOWN-BAD and
 # does not fail the observation; an entry whose recheck date has passed stops
 # suppressing the failure (the observation goes red and opens/updates an issue),
-# so an old pin cannot stay explained forever.
+# so an old pin cannot stay explained forever. Readiness failures (the engine
+# never serves /) are classified against the same list: a listed patch that
+# fails at readiness reports KNOWN-BAD without filing an issue, while an
+# unlisted one still fails loudly and the issue says the engine never became
+# ready rather than that the suite failed.
 #
 # It also runs on pull_request, but only when THIS workflow or the known-bad
 # list changes: an observer edit must be validated by its own run, and a brand
@@ -29,6 +33,7 @@ on:
     paths:
       - .github/workflows/adobe-patch-watch.yml
       - tools/docker/adobe-patch-known-bad.json
+      - tools/ci/adobe_patch_watch_verdict.py
   workflow_dispatch:
     inputs:
       engine:
@@ -154,16 +159,21 @@ jobs:
             echo "| Engine build actually started | \`${BUILD}\` |"
           } >> "$GITHUB_STEP_SUMMARY"
 
+          # Record WHICH phase failed instead of exiting here: readiness failures must
+          # be classified against adobe-patch-known-bad.json too, or a listed patch that
+          # never serves / re-opens an issue as "unknown" every run (issue #4764).
+          FAILURE_KIND=""
+          FAILURE_DETAIL=""
           if [ "$READY" != "true" ]; then
-            echo "| Suite | :x: engine never became ready (last HTTP ${CODE:-000}) |" >> "$GITHUB_STEP_SUMMARY"
+            FAILURE_KIND="readiness"
+            FAILURE_DETAIL="engine never became ready (last HTTP ${CODE:-000})"
+            echo "| Suite | :x: ${FAILURE_DETAIL} |" >> "$GITHUB_STEP_SUMMARY"
             docker logs "$CONTAINER" 2>&1 | tail -50 || true
-            exit 1
-          fi
-
-          HTTP_CODE=$(curl -s --max-time 900 -o /tmp/result.json -w '%{http_code}' "http://localhost:${PORT}/wheels/core/tests?db=sqlite&format=json" || true)
-          echo "Engine build: ${BUILD}"
-          echo "Suite HTTP status: ${HTTP_CODE}"
-          RESULT=$(python3 - <<'PY'
+          else
+            HTTP_CODE=$(curl -s --max-time 900 -o /tmp/result.json -w '%{http_code}' "http://localhost:${PORT}/wheels/core/tests?db=sqlite&format=json" || true)
+            echo "Engine build: ${BUILD}"
+            echo "Suite HTTP status: ${HTTP_CODE}"
+            RESULT=$(python3 - <<'PY'
           import json
           try:
               d = json.load(open("/tmp/result.json"))
@@ -172,84 +182,34 @@ jobs:
               raise SystemExit(0)
           print(f"{d.get('totalPass', 0)} {d.get('totalFail', 0)} {d.get('totalError', 0)} {d.get('location', {}).get('template', '')}")
           PY
-          )
-          PASS=$(echo "$RESULT" | awk '{print $1}')
-          FAIL=$(echo "$RESULT" | awk '{print $2}')
-          ERROR=$(echo "$RESULT" | awk '{print $3}')
-          WHERE=$(echo "$RESULT" | cut -d' ' -f4-)
-          echo "Result: pass=${PASS} fail=${FAIL} error=${ERROR} where=${WHERE}"
-          echo "| Suite | pass=${PASS}, fail=${FAIL}, error=${ERROR} |" >> "$GITHUB_STEP_SUMMARY"
-
-          KNOWN=$(python3 - "$ENGINE" "$VERSION" <<'PY'
-          import json, sys
-          engine, version = sys.argv[1], sys.argv[2]
-          try:
-              data = json.load(open("tools/docker/adobe-patch-known-bad.json"))
-          except Exception:
-              print("")
-              raise SystemExit(0)
-          entry = data.get(engine, {}).get(version)
-          if entry:
-              print(f"{entry.get('recheck', '')}|{entry.get('reason', '')}")
-          PY
-          )
-          RECHECK=""
-          if [ -n "$KNOWN" ]; then
-            RECHECK=${KNOWN%%|*}
-          fi
-          RECHECK_STATE="none"
-          if [ -n "$RECHECK" ]; then
-            # A recheck date is a deadline, not a note: once it has passed the
-            # entry stops suppressing the failure, otherwise a stale known-bad
-            # would turn this red suite green forever and the pin would age in
-            # the dark again (the exact failure mode this workflow exists for).
-            RECHECK_STATE=$(python3 - "$RECHECK" <<'PY'
-          import datetime, sys
-          try:
-              due = datetime.date.fromisoformat(sys.argv[1])
-          except Exception:
-              print("invalid")
-              raise SystemExit(0)
-          print("expired" if datetime.date.today() > due else "ok")
-          PY
-            ) || RECHECK_STATE="invalid"
-            echo "Known-bad recheck date: ${RECHECK} (${RECHECK_STATE})"
-          fi
-
-          # A 500 error envelope has no totals at all (pass=0 fail=0 error=0),
-          # so "no failures" alone is not a green result: require HTTP 200 and at
-          # least one passing spec.
-          FAILED=0
-          if [ "$HTTP_CODE" != "200" ] || [ -n "$WHERE" ] || [ "$PASS" -lt 1 ] || [ "$FAIL" != "0" ] || [ "$ERROR" != "0" ] || [ "$RESULT" = "UNPARSEABLE" ]; then
-            FAILED=1
-          fi
-
-          if [ "$FAILED" = "1" ]; then
-            if [ -n "$KNOWN" ]; then
-              REASON=${KNOWN#*|}
-              if [ "$RECHECK_STATE" != "ok" ]; then
-                echo "::error::known-bad entry for ${ENGINE} ${VERSION} is ${RECHECK_STATE} (recheck ${RECHECK:-missing}); it no longer suppresses this failure"
-                echo "| Verdict | :x: KNOWN-BAD EXPIRED (${RECHECK_STATE}, recheck ${RECHECK:-missing}) — suppression removed |" >> "$GITHUB_STEP_SUMMARY"
-                echo "| Reason | ${REASON} |" >> "$GITHUB_STEP_SUMMARY"
-                exit 1
-              fi
-              echo "KNOWN-BAD (recheck ${RECHECK}): ${REASON}"
-              echo "::warning::${ENGINE} ${BUILD}: suite failed but this patch is listed known-bad (recheck ${RECHECK}): ${REASON}"
-              echo "| Verdict | :warning: KNOWN-BAD (recheck ${RECHECK}) |" >> "$GITHUB_STEP_SUMMARY"
-              echo "| Reason | ${REASON} |" >> "$GITHUB_STEP_SUMMARY"
-              exit 0
+            )
+            PASS=$(echo "$RESULT" | awk '{print $1}')
+            FAIL=$(echo "$RESULT" | awk '{print $2}')
+            ERROR=$(echo "$RESULT" | awk '{print $3}')
+            WHERE=$(echo "$RESULT" | cut -d' ' -f4-)
+            echo "Result: pass=${PASS} fail=${FAIL} error=${ERROR} where=${WHERE}"
+            echo "| Suite | pass=${PASS}, fail=${FAIL}, error=${ERROR} |" >> "$GITHUB_STEP_SUMMARY"
+            # A 500 error envelope has no totals at all (pass=0 fail=0 error=0),
+            # so "no failures" alone is not a green result: require HTTP 200 and at
+            # least one passing spec.
+            if [ "$HTTP_CODE" != "200" ] || [ -n "$WHERE" ] || [ "$PASS" -lt 1 ] || [ "$FAIL" != "0" ] || [ "$ERROR" != "0" ] || [ "$RESULT" = "UNPARSEABLE" ]; then
+              FAILURE_KIND="suite"
+              FAILURE_DETAIL="suite failed (pass=${PASS} fail=${FAIL} error=${ERROR} where=${WHERE}; HTTP ${HTTP_CODE})"
             fi
-            echo "::error::${ENGINE} ${BUILD}: suite failed on the current patch (pass=${PASS} fail=${FAIL} error=${ERROR} where=${WHERE}) — not listed known-bad"
-            echo "| Verdict | :x: FAILED — not a known-bad patch; treat as Adobe-changed-or-Wheels-broke and investigate |" >> "$GITHUB_STEP_SUMMARY"
-            exit 1
           fi
+          echo "failure_kind=${FAILURE_KIND}" >> "$GITHUB_OUTPUT"
+          echo "failure_detail=${FAILURE_DETAIL}" >> "$GITHUB_OUTPUT"
 
-          if [ -n "$KNOWN" ]; then
-            echo "::warning::${ENGINE} ${VERSION} is listed known-bad (recheck ${RECHECK}) but the suite is green; remove the stale entry"
-            echo "| Verdict | :white_check_mark: green, but the known-bad entry is stale — remove it |" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "| Verdict | :white_check_mark: green on the current patch |" >> "$GITHUB_STEP_SUMMARY"
-          fi
+          # Shared classifier (also unit-tested): handles readiness AND suite failures,
+          # the recheck-date rule, and the verdict summary rows.
+          python3 tools/ci/adobe_patch_watch_verdict.py \
+            --engine "$ENGINE" \
+            --version "$VERSION" \
+            --build "$BUILD" \
+            --failure-kind "$FAILURE_KIND" \
+            --failure-detail "$FAILURE_DETAIL" \
+            --summary "$GITHUB_STEP_SUMMARY" \
+            --github-output "$GITHUB_OUTPUT"
 
       # A red observer nobody reads is the failure mode this workflow exists to
       # prevent. On an unknown red (or an expired known-bad, which also exits 1)
@@ -265,11 +225,27 @@ jobs:
           gh label create "$LABEL" --color B60205 \
             --description "Adobe current-patch watch needs attention" --force >/dev/null
           TITLE="Adobe patch watch: ${ENGINE} ${VERSION} failing"
-          BODY="The Adobe current-patch observation failed on \`${ENGINE}\` \`${VERSION}\` (build \`${{ steps.suite.outputs.build }}\`).
+          FAILURE_DETAIL="${{ steps.suite.outputs.failure_detail }}"
+          KNOWN_STATE="${{ steps.suite.outputs.known_bad_state }}"
+          if [ -z "$FAILURE_DETAIL" ]; then
+            FAILURE_DETAIL="the observation failed before it could probe the engine or run the suite"
+          fi
+          case "$KNOWN_STATE" in
+            expired|invalid)
+              KNOWN_NOTE="This patch is listed in \`adobe-patch-known-bad.json\`, but its recheck date has expired (${KNOWN_STATE}), so the entry no longer suppresses this failure — refresh or remove it."
+              ;;
+            none)
+              KNOWN_NOTE="This is either an Adobe patch change or a Wheels break — it is not a current known-bad entry."
+              ;;
+            *)
+              KNOWN_NOTE="This failure was not suppressed by a current known-bad entry (the patch is not listed, the entry expired, or the observation failed before classification)."
+              ;;
+          esac
+          BODY="The Adobe current-patch observation failed on \`${ENGINE}\` \`${VERSION}\` (build \`${{ steps.suite.outputs.build }}\`): ${FAILURE_DETAIL}.
 
           Run: ${RUN_URL}
 
-          This is either an Adobe patch change or a Wheels break — it is not a current known-bad entry (or that entry's recheck date expired). See \`.ai/wheels/testing/adobe-engine-pins.md\` for the refresh/known-bad process."
+          ${KNOWN_NOTE} See \`.ai/wheels/testing/adobe-engine-pins.md\` for the refresh/known-bad process."
           EXISTING=$(gh issue list --label "$LABEL" --state open --limit 100 \
             --json number,title \
             | jq -r --arg t "$TITLE" '.[] | select(.title == $t) | .number' | head -1)

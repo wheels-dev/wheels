@@ -37,14 +37,12 @@ broken — that is how the CF-4234761 replacement-escape change reached users
    `-f engine=adobe2023 -f version=2023.0.26+331018` to recheck one known-bad
    entry against the real registry version. A red *unknown* patch is labelled
    "not a known-bad patch; treat as Adobe-changed-or-Wheels-broke"; a patch in
-   `adobe-patch-known-bad.json` whose suite runs reports `KNOWN-BAD (recheck
-   <date>)` and stays non-blocking.
-   **Known limitation (readiness failures):** the observer checks `/` readiness
-   before it consults `adobe-patch-known-bad.json`. A listed known-bad patch
-   that never returns 200 on `/` therefore exits at readiness and still
-   opens/updates an issue (whose text says it is not known-bad), so such a
-   patch is **not** non-blocking until this is fixed — tracked in #4764.
-   (The 2026-12-15 u26/u14 rechecks failed this way.)
+   `adobe-patch-known-bad.json` reports `KNOWN-BAD (recheck <date>)` and stays
+   non-blocking. This includes a readiness failure (the engine never serves
+   `/`): it is classified against the same list, so a listed patch stays
+   KNOWN-BAD rather than re-opening an issue every run, while an unlisted
+   readiness failure still fails loudly and the issue says the engine never
+   became ready.
 
 ## Refresh policy (do not let a pin age again)
 
