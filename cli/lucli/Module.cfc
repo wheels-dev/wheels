@@ -1603,18 +1603,9 @@ component extends="modules.BaseModule" {
 		}
 		var shardRequested = len(trim(parsed.shards)) || len(trim(parsed.shard)) || shardWeights;
 
-		// --slowest=N: how many specs the slowest-spec list shows; 0 is off.
-		var slowest = 0;
-		if (len(trim(parsed.slowest))) {
-			if (!isNumeric(trim(parsed.slowest)) || val(trim(parsed.slowest)) != int(val(trim(parsed.slowest))) || val(trim(parsed.slowest)) < 1 || val(trim(parsed.slowest)) > 1000) {
-				throw(type = "Wheels.InvalidArguments", message = "wheels test: --slowest must be an integer between 1 and 1000.");
-			}
-			slowest = int(val(trim(parsed.slowest)));
-		}
-
 		return {
 			filter = filter,
-			slowest = slowest,
+			slowest = parseTestSlowest(parsed.slowest),
 			sqlCounts = parsed["sql-counts"],
 			shardRequested = shardRequested,
 			shardCount = shardCount,
@@ -1687,6 +1678,22 @@ component extends="modules.BaseModule" {
 		return 900;
 	}
 
+
+	/**
+	 * `--slowest=N` for `wheels test`: how many specs the slowest-spec list shows. An
+	 * empty value is 0 (off); anything but an integer from 1 to 1000 is refused before
+	 * any request is made. Kept out of parseTestArgs() to hold its complexity down.
+	 */
+	private numeric function parseTestSlowest(required string raw) {
+		var value = trim(arguments.raw);
+		if (!len(value)) {
+			return 0;
+		}
+		if (!isNumeric(value) || val(value) != int(val(value)) || val(value) < 1 || val(value) > 1000) {
+			throw(type = "Wheels.InvalidArguments", message = "wheels test: --slowest must be an integer between 1 and 1000.");
+		}
+		return int(val(value));
+	}
 	/**
 	 * hint: Run test suite with optional filter and reporter
 	 */
