@@ -1133,6 +1133,13 @@ component {
 		} finally {
 			// Complete spec testing
 			arguments.testResults.endStats( specStats );
+			// Wheels: startSpecStats() hands the spec definition a `$stats` reference for
+			// wheels.WheelsTest phase timing. Remove it on EVERY path a spec can end —
+			// skipped, filtered, a bundle that never runs the WheelsTest lifecycle, or an
+			// exception — so nothing stays on the definition the runner/callback can see.
+			if ( IsStruct( arguments.spec ) ) {
+				StructDelete( arguments.spec, "$stats" );
+			}
 		}
 
 		return this;
@@ -1454,6 +1461,11 @@ component {
 		} finally {
 			// Complete spec testing
 			arguments.testResults.endStats( specStats );
+			// Wheels: xUnit specs never enter the WheelsTest BDD lifecycle, so remove the
+			// `$stats` reference startSpecStats() attached here too (see runSpec()).
+			if ( IsStruct( arguments.spec ) ) {
+				StructDelete( arguments.spec, "$stats" );
+			}
 		}
 
 		return this;

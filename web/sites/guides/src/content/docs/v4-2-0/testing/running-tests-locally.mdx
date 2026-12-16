@@ -122,19 +122,20 @@ Every spec in the JSON report has a `totalDuration` in milliseconds. For a spec 
 `wheels test --slowest=<N>` prints the N slowest specs with that split after the normal summary, then how the time divides across all timed specs:
 
 ```bash title="your shell — in your app root"
-wheels test --slowest=3 --sql-counts
+wheels test --slowest=3
 ```
 
-```txt title="output"
-12 passed (4.87s)
+```txt title="output — captured on Lucee 7.0.5.41, a scratch app with one four-spec bundle (one xit)"
+Running app tests (liveapp_test)...
+3 passed, 1 skipped (0.39s)
+  Skipped (1): (no reason given)
 
-Slowest 3 of 12 specs (ms):
-   total   setup    body  teardown    sql  spec
-     921     640     251        21     48  tests.specs.models.OrderSpec > Order > totals its line items
-     661     602      40        13     39  tests.specs.models.OrderSpec > Order > rejects an empty cart
-     436      88     330        12      9  tests.specs.controllers.OrdersSpec > Orders > lists open orders
-Time by phase across 12 timed specs: setup 2710 ms (58%), body 1650 ms (35%), teardown 310 ms (7%)
-SQL statements (model layer) across 12 counted specs: 391 (setup 262, body 118, teardown 11)
+Slowest 3 of 3 specs (ms):
+   total   setup    body  teardown  spec
+     154      38      90        26  tests.specs.functional.OrderSpec > Order > rejects an empty cart
+     132      25      83        24  tests.specs.functional.OrderSpec > Order > totals its line items
+      98      48      25        25  tests.specs.functional.OrderSpec > Order > lists open orders
+Time by phase across 3 timed specs: setup 111 ms (29%), body 198 ms (52%), teardown 75 ms (20%)
 ```
 
 A large `setupMs` on most specs usually means a `beforeEach` rebuilds data that could be built once in `beforeAll` or in `tests/populate.cfm`. See [Fixtures & Test Data](/v4-2-0/testing/fixtures-and-test-data/).

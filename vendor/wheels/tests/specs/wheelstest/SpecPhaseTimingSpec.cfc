@@ -17,6 +17,9 @@ component extends="wheels.WheelsTest" {
 	function beforeAll() {
 		timingFixtureRun(false);
 		timingFixtureRun(true);
+		timingFixtureFilteredRun();
+		plainBddFixtureRun();
+		unitStyleFixtureRun();
 	}
 
 	function run() {
@@ -88,9 +91,35 @@ component extends="wheels.WheelsTest" {
 			});
 
 			it("takes the stats reference off a spec definition once the spec is done", () => {
-				// Passes, fails, skips itself, a setup that throws, a teardown that throws, sql.
+				// Passes, fails, skips itself, xit, a setup that throws, a teardown that throws, sql.
+				// The xit spec is INCLUDED: a spec that never starts its lifecycle must not
+				// keep the `$stats` reference startSpecStats() attached.
 				var outcome = timingFixtureRun(false);
-				expect(outcome.ended.started).toBe(6);
+				expect(outcome.ended.started).toBe(7);
+				expect(outcome.ended.statsLeftBehind).toBe(0);
+			});
+
+			it("takes the stats reference off a spec skipped by a testSpecs filter", () => {
+				// Only "passes" runs; every other spec is skipped inside runSpec() by
+				// canRunSpec() without entering the phase-timing lifecycle.
+				var outcome = timingFixtureFilteredRun();
+				expect(outcome.ended.started).toBe(7);
+				expect(outcome.ended.statsLeftBehind).toBe(0);
+			});
+
+			it("takes the stats reference off a bundle that does not extend WheelsTest", () => {
+				// PlainBddFixture extends BaseSpec only: no WheelsTest phase timing runs,
+				// yet the reference must still be gone when the spec ends.
+				var outcome = plainBddFixtureRun();
+				expect(outcome.ended.started).toBe(2);
+				expect(outcome.ended.statsLeftBehind).toBe(0);
+			});
+
+			it("takes the stats reference off an xUnit runTestMethod spec", () => {
+				// UnitStyleFixture has no run(): UnitRunner -> runTestMethod(). It never
+				// calls the BDD lifecycle hooks that used to be the only cleanup.
+				var outcome = unitStyleFixtureRun();
+				expect(outcome.ended.started).toBe(2);
 				expect(outcome.ended.statsLeftBehind).toBe(0);
 			});
 
@@ -172,8 +201,8 @@ component extends="wheels.WheelsTest" {
 	 * ended with the stats reference still on their definition, and the size of the request's
 	 * recorder stack before and after. The counted run only runs the "sql" suite.
 	 */
-	private struct function timingFixtureRun(required boolean sqlCounts) {
-		var cacheKey = arguments.sqlCounts ? "counted" : "plain";
+	private struct function timingFixtureRun(required boolean sqlCounts, array testSpecs = []) {
+		var cacheKey = arguments.sqlCounts ? "counted" : (ArrayLen(arguments.testSpecs) ? "filtered" : "plain");
 		if (!StructKeyExists(variables, "timingFixtureRuns")) {
 			variables.timingFixtureRuns = {};
 		}
@@ -198,11 +227,11 @@ component extends="wheels.WheelsTest" {
 		// The runner calls onSpecEnd with each spec definition once the spec is done.
 		var ended = {started = 0, statsLeftBehind = 0};
 		var onSpecEnd = function(target, testResults, suite, spec) {
-			if (!arguments.spec.skip) {
-				ended.started = ended.started + 1;
-				if (StructKeyExists(arguments.spec, "$stats")) {
-					ended.statsLeftBehind = ended.statsLeftBehind + 1;
-				}
+			// Every spec the runner ends is checked, including skipped/filtered ones —
+			// those are exactly the paths that used to keep `$stats`.
+			ended.started = ended.started + 1;
+			if (StructKeyExists(arguments.spec, "$stats")) {
+				ended.statsLeftBehind = ended.statsLeftBehind + 1;
 			}
 		};
 		var callbacks = {onSpecEnd = onSpecEnd};
@@ -210,6 +239,8 @@ component extends="wheels.WheelsTest" {
 		try {
 			if (arguments.sqlCounts) {
 				results = testBox.runRaw(testSuites = ["sql"], callbacks = callbacks);
+			} else if (ArrayLen(arguments.testSpecs)) {
+				results = testBox.runRaw(testSpecs = arguments.testSpecs, callbacks = callbacks);
 			} else {
 				results = testBox.runRaw(callbacks = callbacks);
 			}
@@ -229,6 +260,42 @@ component extends="wheels.WheelsTest" {
 		outcome.report = DeserializeJSON(outcome.json);
 		variables.timingFixtureRuns[cacheKey] = outcome;
 		return outcome;
+	}
+
+	private struct function timingFixtureFilteredRun() {
+		return timingFixtureRun(sqlCounts = false, testSpecs = ["passes"]);
+	}
+
+	/**
+	 * Runs a fixture bundle through a TestBox of its own and reports how many specs ended with
+	 * the `$stats` reference still on their definition. Cached per bundle; called from beforeAll().
+	 */
+	private struct function fixtureBundleRun(required string bundlePath) {
+		if (!StructKeyExists(variables, "fixtureBundleRuns")) {
+			variables.fixtureBundleRuns = {};
+		}
+		if (StructKeyExists(variables.fixtureBundleRuns, arguments.bundlePath)) {
+			return variables.fixtureBundleRuns[arguments.bundlePath];
+		}
+		var ended = {started = 0, statsLeftBehind = 0};
+		var onSpecEnd = function(target, testResults, suite, spec) {
+			ended.started = ended.started + 1;
+			if (StructKeyExists(arguments.spec, "$stats")) {
+				ended.statsLeftBehind = ended.statsLeftBehind + 1;
+			}
+		};
+		var testBox = new wheels.wheelstest.system.TestBox(bundles = [arguments.bundlePath]);
+		testBox.runRaw(callbacks = {onSpecEnd = onSpecEnd});
+		variables.fixtureBundleRuns[arguments.bundlePath] = {ended = ended};
+		return variables.fixtureBundleRuns[arguments.bundlePath];
+	}
+
+	private struct function plainBddFixtureRun() {
+		return fixtureBundleRun("wheels.tests.resources.wheelstest.PlainBddFixture");
+	}
+
+	private struct function unitStyleFixtureRun() {
+		return fixtureBundleRun("wheels.tests.resources.wheelstest.UnitStyleFixture");
 	}
 
 	/**
