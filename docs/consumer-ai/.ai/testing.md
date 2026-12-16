@@ -118,3 +118,15 @@ travelTo("2026-10-04 12:00:00", function() {
 ```
 
 Features that read the clock through the seam (`$now()` / `$tick()`) honour it: cache expiry and culling, the RateLimiter rate-limit windows, and model `createdAt`/`updatedAt` timestamps. The override is request-scoped and restored after the callback (even if it throws), so it never leaks into another spec. It does not reach a separate `$testClient()` request (that runs its own request); test in-process code with it.
+
+## Rerunning only the specs that failed
+
+`wheels test` records each bundle's result (one spec file: passed, failed or errored, with its duration) in `tests/.wheelstest/last-run.json`. A filtered run updates only the bundles it ran. Use the record to keep the fix loop short on a large suite:
+
+```bash
+wheels test --failed                  # rerun only the bundles that failed or errored last time
+wheels test --failed --filter=models  # the same, limited to one directory
+wheels test --failed-first            # the whole scope, last time's failures first
+```
+
+`--failed` never falls back to the full suite: with no recorded run it exits non-zero, and with no recorded failure it prints a notice and runs nothing. Run the whole suite once (`wheels test`) before relying on it, and again before you call the work done. `tests/.wheelstest/` is local state; don't commit it.
