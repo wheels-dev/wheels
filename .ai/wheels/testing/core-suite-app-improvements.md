@@ -1,156 +1,124 @@
 # Can the app-suite test improvements (#4758–#4761) be applied to the Wheels core suite?
 
-**Status:** feasibility analysis, read-only; no framework/runner/CLI code changes. Base `0f15c223a`. At this base **#4758, #4760 and #4761 are merged; #4759 is still open** (the timing `WheelsTest` overrides and `--slowest` are in the PR branch only). The core suite is `vendor/wheels/tests/specs/`, run by `vendor/wheels/tests/runner.cfm` at `/wheels/core/tests`.
+**Status:** measured feasibility analysis, 2026-12-16; no framework/runner/CLI code changes. **Base: `24b7b0c04`** (the #4759 merge; PR #4765's base), with current `origin/develop` `26044c098` (#4762 is the only change since the base and does not touch these codepaths). At this base **#4758, #4759, #4760 and #4761 are all merged.** The core suite is `vendor/wheels/tests/specs/`, run by `vendor/wheels/tests/runner.cfm` at `/wheels/core/tests`.
+
+The empirical half is `wheels-258` (qa), measured on develop `0f15c223a` and PR #4759 head `8a14817da` on **Lucee 7.0.5.41 + SQLite, local macOS arm64** (not a CI runner, not a container). Where the note says "qa", the figures are that measurement; its limits are in the last section.
 
 ## Bottom line
 
 | feature | verdict for the core suite | why |
 |---|---|---|
-| **#4758 transaction isolation** | **needs adaptation, opt-in only — partial adoption is low-value** | The mechanism already works on `WheelsTest` bundles, but only a small DB-writing slice of the core suite is structurally eligible; the core suite deliberately tests the transaction/DDL paths that isolation cannot support. |
-| **#4759 timing / `--slowest`** | **timing transfers as-is; `--slowest` needs a CLI/CI adapter** | All 618 core spec files inherit `WheelsTest`, so phase keys appear for all of them once #4759 merges. `--slowest` is printed by the CLI, not by the HTTP core runner; `wheels test --core --slowest` is the bridge, but CI calls the HTTP endpoint directly. |
-| **#4760 selection** | **runner-side selection transfers as-is; the CLI flags need adaptation** | Both runners already use `BundleSelection` (`?onlyBundles=`, `?firstBundles=`, `?bundleSelectionFile=1`). The last-run file, `--failed`, `--failed-first` and `--write-shard-weights` are CLI-side; the CLI supports `--core`, but the history is not keyed by database/engine, and raw CI runs write no history. |
-| **#4761 database template** | **does not transfer as-is; a schema-snapshot variant would be a new feature** | `DatabaseTemplate` fingerprints and replays **migrations**; the core fixture is 37 DDL statements in `populate.cfm`. Its clone strategies cover only SQLite and PostgreSQL, it has no caller yet, and core CI uses one database per job with no sharding. |
+| **#4759 timing / `--slowest`** | **timing transfers as-is; `--slowest` needs a CLI/CI adapter** | All **619** current core `*Spec.cfc` files inherit `WheelsTest` (614 direct + 5 `BrowserTest`, which extends `WheelsTest`). The measurement is already in: body is **93.4%** of spec phase time, setup+teardown **6.6%**. #4759 is merged; only the core CLI/CI slowest adapter remains. |
+| **#4760 selection** | **runner-side transfers as-is; CLI/history needs adaptation for a core matrix** | Both runners already use `BundleSelection`. A failed-only flow **now exists** for core via the CLI (`wheels test --failed --core` / `--failed-first`), but `TestRunHistory` keys only the bundle — no database/engine — and raw CI curls the HTTP endpoint without a CLI history. This is the right next lever after timing. |
+| **#4758 transaction isolation** | **narrow opt-in; low value after measurement** | QA's comment-stripped screen: 191/618 files touch a hazard; 427 have no broad reference, 448 remain after screening. Setup+teardown are only **6.6%** of phase time; the 1–2 day, 3-bundle pilot is optional at best. The three manual candidates are not runtime-certified. |
+| **#4761 database template** | **does not transfer as-is; defer** | `DatabaseTemplate` fingerprints/replays migrations; the core fixture is DDL/seed. QA measured 38 CREATE/DROP DDL in 835 lines and **~0.78 s** fresh populate on SQLite, so a 1–2 week schema-snapshot build would save <1 s per core run. |
 
-**The honest version of “one transfers, two need runner changes, one does not apply” is:** timing data transfers; selection already has a core runner contract but its CLI/history layer needs adaptation; isolation is only a narrow opt-in; the migration-based database template does not apply.
+**The honest version of “one transfers, two need runner changes, one does not apply” is:** timing data transfers (and the measurement is done); selection already has a core runner contract but its CLI/history layer needs adaptation; isolation is a narrow, now-deprioritised opt-in; the migration-based database template does not apply.
 
-## Verified suite facts
+## What QA measured
 
-- `vendor/wheels/tests/specs/` has **625 files**, **618 `*Spec.cfc`** files, and 7 non-spec helpers. **613** spec files directly declare `component extends="wheels.WheelsTest"`; **5** extend `wheels.wheelstest.BrowserTest`, which itself extends `WheelsTest` (`BrowserTest.cfc:36`). All **618** specs therefore inherit the `WheelsTest` lifecycle/timing base. The supplied count of 614 direct extensions was one higher than the base I checked; the exact component-declaration count here is 613 + 5 BrowserTest.
-- The core runner does **not** use the app `tests/populate.cfm` migration contract. `runner.cfm:165-167` includes `/wheels/tests/populate.cfm`; **36 `CREATE TABLE` + 1 `DROP TABLE` = 37** DDL statements, followed by seeds, run before each suite request. No migrator runs for the core fixture.
-- The core runner is an **HTTP endpoint**, but it is also reachable through the CLI: `wheels test --core` existed before these PRs (`cli/lucli/Module.cfc:1718-1779`, `runTests` at `:11237`). The repo's own CI bypasses the CLI and curls the endpoint directly (`.github/workflows/compat-pr.yml:215-233`, `:222`; `compat-matrix.yml:531-552`; `tools/test-local.sh:670`; `tools/test-matrix.sh:285`).
-- The suite uses **7 databases** and the matrix runs **5 JVM/CFML engines** (`lucee6`, `lucee7`, `adobe2023`, `adobe2025`, `boxlang`) plus a separate RustCFML lane; that is the matrix the core-suite checks must cover.
-- Core sharding exists (`runner.cfm:247-284`, `ShardRequest`/`ShardPlanner`) and the CLI supports `--core --shards`; **no `tests/shard-weights.json` is committed at this base**. The sharding note documents the file and `shardWeightsFile=1` (`.ai/wheels/testing/sharding.md:19-34`, `:78-91`), but it is not a checked-in core artifact. Core CI currently runs the full suite per job, not shards.
+### Classification (static, not runtime certification)
 
-## 1. #4758 — per-spec transaction isolation
+QA extracted the **618** `*Spec.cfc` files at `0f15c223a` and **stripped CFML comments** before matching. Broad code-reference results:
 
-### What transfers
+| category | files | spot-check false positives |
+|---|---:|---|
+| transaction / savepoint / rollback | **84** | ~14/17% (e.g. `commit` prose, `transactionMode` setting, method lists) |
+| DDL (`CREATE/DROP/ALTER TABLE`, `createTable`, indexes, columns) | **81** | ≥15/19% (SQL-injection strings, generated-SQL assertions, source-inspecting tests) |
+| migrator/migration references | **100** | ~13/13% (method-name lists, output text, source gates) |
+| `$testClient` | **13 refs / 12 calls** | 1 comment-only reference |
+| thread | **8** | 2/25% (prose mentions) |
 
-`this.isolation = "transaction"` is opt-in per bundle; `WheelsTest.runSpec()` wraps the engine call in a transaction and rolls it back (`vendor/wheels/WheelsTest.cfc:114-176`). Model writes become savepoint units inside it (`model/transactions.cfm`), and invalid modes/`asyncAll` are reported as spec errors rather than silently running without isolation (`WheelsTest.cfc:207-255`). That mechanism is in the framework and does not need a core-runner change. The core runner even sets `application.wheels.transactionMode = "none"` (`runner.cfm:124`), which is the context the override was designed for.
+- **Union: 191** spec files reference at least one hazard; **427** have no broad reference.
+- After removing the spot-check false positives, the **screened set is 170 files (27.5%) → 448 candidates (72.5%)**. QA's top screened groups include model 45, global 39, view 36, events 32, controller 31, cli 29, dispatch 29, security 26, wheelstest 31 (full names in `/tmp/wheels-258-inventory.txt`).
+- **448 is a screening result, not a safe-opt-in list.** QA did not run any spec with `this.isolation = "transaction"`; `beforeAll`/`afterAll`, application caches, global state, and order dependencies are outside these patterns. Runtime certification is unmeasured.
+- The three clear DB-writing candidates from the manual spot-check remain **`dispatch.routeModelBindingSpec`**, **`model.serializeDedupeSpec`**, and **`model.raisedErrorsSpec`**; they are candidates, not certified.
 
-### Structural screening
+**Reconciling the earlier draft's scan:** the `wheels-257` draft quoted an un-stripped, different-pattern quick scan (85 transaction, 48 literal DDL, 49 create/dropTable, 107 migrator, 13 testClient, 16 async/thread, 118 beforeAll, union 249, 369 zero-reference, 11 model-write, 3 clear). Those counts over-match comments/prose and are **not** the evidence base. The draft's directory totals were also stale at `0f15c223a`: migrator **44** (including `migrator/migration`), model **115** (including `model/hardener` and `model/onmissingmethod`), with **53** model specs mentioning transaction (the old draft said 43/111/50). QA's comment-stripped aggregates above replace the old scan.
 
-A conservative scan of the 618 `*Spec.cfc` files:
+### Time distribution (#4759 branch, `8a14817da`)
 
-| pattern | files |
-|---|---:|
-| mentions `transaction` | **85** |
-| literal `CREATE TABLE` / `DROP TABLE` | **48** |
-| `createTable` / `dropTable` | **49** |
-| `migrate` / `migrator` | **107** |
-| `$testClient` | **13** |
-| `asyncAll` / async/thread patterns | **16** |
-| `beforeAll` | **118** |
-| union of the above (including `beforeAll`) | **249** |
+Measured on Lucee 7.0.5.41 + SQLite with the #4759 phase keys; qa calls this the **non-browser clean run** because Playwright was not installed for the full run.
 
-**369** files have none of those strings (365 direct `WheelsTest` bundles + 4 BrowserTest bundles that inherit it through `BrowserTest`). That is only a screening count, not 369 safe opt-ins: the files include read-only/unit specs where isolation saves nothing, and BrowserTest's browser HTTP requests are outside a spec transaction. Of the 365, **11** contain a model-write pattern, and manual spot-checking leaves only a few clear DB-writing candidates, e.g.:
+- **Clean non-browser run:** **60.15 s wall**, `totalDuration` **58,499 ms**, **609 bundles**, 7,400 pass / 0 fail / 0 error / 152 skipped (browser paths excluded).
+- At the PR-level scope, core had **623 bundles** and **7,544 timed specs**: setup **2,493 ms (4.5%)**, body **52,003 ms (93.4%)**, teardown **1,169 ms (2.1%)**; phase sum 55,665 ms; residual **2,834 ms** is `beforeAll`/suite/reporting, not timed by #4759.
+- Bundle distribution: median **10 ms**, p90 **129 ms**, p99 **1,085 ms**, max **15,390 ms**. **Top 10 bundles are 60.8%**, top 20 68.5%, top 50 80.6% of bundle time. Slowest: `global.SimpleLockRestartSpec` 15,390 ms, `model.whereLiteralMaskerSpec` 5,486 ms, `model.finderValueBindingSpec` 3,922 ms, `migrator.MigrationLockSpec` 3,418 ms.
+- **Full run including browser bundles:** **305.25 s wall**, `totalDuration` **302,732 ms**, 623 bundles, 7,454 pass / 1 fail / 32 error / 153 skipped (Playwright missing). The **top 3 browser bundles are 80%** of the full run and top 10 are 91%; the full-run phase sum was 177,562 ms with ~125 s unmeasured due to browser/timeout/global waits. **Do not treat 305 s as clean core compute**; a clean browser-inclusive timing was not measured.
 
-- `wheels.tests.specs.dispatch.routeModelBindingSpec` — creates posts/authors against the core fixture;
-- `wheels.tests.specs.model.serializeDedupeSpec` — creates and deletes `c_o_r_e_authors` rows;
-- `wheels.tests.specs.model.raisedErrorsSpec` — exercises failed deletes/errors.
+### Fixture/DB populate cost
 
-Other regex hits (`pluginsSpec`, `mapper.MatchingSpec`, `storage.StorageSpec`, `controller.SuperDelegationSpec`) are file- or read-only tests. **Partial adoption is therefore small unless the hazard set is widened or bundles are refactored.**
+`vendor/wheels/tests/populate.cfm` is **835 lines** with **38 CREATE/DROP DDL statements** (37 CREATE statements: 36 `CREATE TABLE` + 1 `CREATE VIEW`, plus 1 `DROP TABLE`) and no migrations. QA measured SQLite one-bundle runs:
 
-### Structurally incompatible bundles
+```text
+populate=true:  0.839, 0.795, 0.816 s
+populate=false: 0.037, 0.045, 0.035 s
+```
 
-Leave `this.isolation` off for:
+**Fresh populate ≈ 0.78 s** including DDL + seeds. Compared with the app-suite wall-time memo (PMX ~7m24s/job fixed; CounterPro 3–5 min/shard; gates 13m11s), core populate is **<1 s** — a schema-template (#4761 analogue) would save at most ~0.8 s per core run. MySQL populate was not measured.
 
-- **`wheels.tests.specs.migrator.*`** (43 specs) and the migrator-related `database` specs — DDL, migrator replay, and migrator-transaction behavior. `this.isolation` explicitly does not cover DDL on MySQL/Oracle and cannot make migrator tests meaningful.
-- **`wheels.tests.specs.database.*`** (19 specs; 6 mention transactions) — engine-adapter/transaction integration; several set up or probe transaction state.
-- **`wheels.tests.specs.model.*`** (111 specs; 50 mention transaction) — transaction callbacks, nested transactions, savepoints, advisory locks, bulk transaction paths. A bundle that asserts commit/rollback behavior is the opposite of an isolation candidate.
-- **`wheels.tests.specs.wheelstest.SpecIsolationSpec`** and the isolation fixtures — they test the feature itself and intentionally use raw transactions.
-- Any bundle with **`$testClient`** (13), **`beforeAll`** (118), **`asyncAll`**/threads (16), explicit `transaction action="commit"`, or DDL. `beforeAll` rows survive the per-spec rollback; `$testClient` is another connection and cannot see uncommitted rows; DDL commits implicitly on MySQL/Oracle. The framework documents these limits at `docs/consumer-ai/.ai/testing.md:69`.
-- The **5 BrowserTest** bundles: the setting is inherited through `BrowserTest extends WheelsTest`, but browser requests run outside the transaction connection; they are not isolation candidates. They are timing-eligible.
+### Existing selection/re-run support
 
-### What an opt-in failure looks like
+At the PR base, #4758/#4760/#4761 are merged and #4759 is merged too. `runner.cfm` accepts `?onlyBundles=`, `?firstBundles=`, `?bundleSelectionFile=1` (BundleSelection) and `?shards`, `?shardWeights`, `?shardWeightsFile=1` (ShardRequest). The CLI supports `--failed`, `--failed-first`, `--write-shard-weights` **with `--core`**; a failed-only flow now exists for core. `tests/shard-weights.json` and `tests/.wheelstest/last-run.json` are **absent** from the repository (no current core weights file); `tests/.wheelstest/last-run.json` is CLI-generated local state. Core CI still runs the full suite per job and does not shard.
 
-- **Invalid value** (`this.isolation = "transactional"`): each spec is reported as **Error** with `Wheels.SpecIsolationNotSupported`; no spec body runs. That failure is loud and safe (`WheelsTest.cfc:207-255`).
-- **`asyncAll`**: every spec errors; no silent run without isolation.
-- **A supported option on an incompatible spec** is the danger: DDL commits and leaves tables/rows for later specs; explicit `transaction action="commit"` commits the enclosing spec transaction; `beforeAll` rows persist; `$testClient` sees no uncommitted rows; generated IDs are not rolled back; nested/savepoint behavior differs by engine. The symptom can be a **later bundle failing** or a leaked row, not the opted-in spec. That is why the union of hazards must stay out of the opt-in set, and why a core-suite regression is worse than an app suite regression: it changes what the framework's own tests prove.
+## 1. #4759 — timing and `--slowest`
 
-### Verdict and effort
+**Timing data transfers as-is.** All **619** current `*Spec.cfc` files inherit `WheelsTest` — **614** directly and **5** `BrowserTest` specs through `BrowserTest extends WheelsTest` (`BrowserTest.cfc:36`). `BrowserTest` overrides none of the lifecycle methods. #4759 merged at `24b7b0c04`; its overrides add `setupMs`/`bodyMs`/`teardownMs` for every one of them, and the JSON reporter copies every stats key. The counts in the previous draft (618/613+5) were the `0f15c223a` state; the #4759 merge added `SpecPhaseTimingSpec.cfc`, making **626 files / 619 `*Spec.cfc` / 614 direct + 5 BrowserTest** at the PR base.
 
-**Needs adaptation / narrow opt-in.** The mechanism is already merged; core work is candidate selection and matrix validation, not a new runner. A pilot on the 3 clear bundles (plus any others found from #4759 timing) is **1–2 engineer-days** including the matrix runs; broad adoption is not worth it until timing shows cleanup cost in many more bundles. Do not make it a default; a default would silently change the behavior of 249 hazard-bearing bundles.
+**`--slowest` is CLI printing, not HTTP printing.** The runner returns JSON; `--slowest` is printed by `cli/lucli/Module.cfc`. The CLI has `--core` (registered at `Module.cfc:522` at the base), and `runTests` (`Module.cfc:11261`) records core results; the shared simple reporter accepts `--slowest`, so `wheels test --core --slowest=20` is the bridge. However the repo's CI and `tools/test-*.sh` call the raw endpoint; they need a small adapter to read `setupMs`/`bodyMs`/`teardownMs` and print, or a switch to the CLI. A runner-side print would be a new output contract and is not part of #4759.
 
-## 2. #4759 — per-spec timing and `--slowest`
+**Measurement step is complete.** #4759 is merged; qa has the numbers above. Remaining #4759 work is only the core CLI/CI slowest adapter and a core CLI test: **0.5–1 day**. Do not describe #4759 as still open or as a prerequisite to measure.
 
-### Timing data: transfers as-is
+## 2. #4760 — selection, `--failed`, `--failed-first`, `--write-shard-weights`
 
-`WheelsTest` is the base class for all **618** core specs — 613 direct, plus 5 `BrowserTest` bundles that extend it. Once #4759 merges, each of their spec stats gets `setupMs`, `bodyMs`, `teardownMs`; `BrowserTest` overrides none of the lifecycle steps, and the JSON reporter already copies every stats key, so no reporter or runner change is needed. Top-level JSON remains additive. Bundles outside `WheelsTest` would show dashes, but there are none in the core spec set.
+**Runner side transfers as-is.** `runner.cfm:216-245` (and `app-runner.cfm:254-273`) use `wheels.wheelstest.BundleSelection` for `?onlyBundles=`, `?firstBundles=`, `?bundleSelectionFile=1`; the core runner already validates the allowlisted discovery scope and returns 400 for invalid selections. No runner change is needed to run a selected subset.
 
-**Current state:** #4759 is **open**, not in `0f15c223a`; the current core runner emits only the existing `totalDuration` keys. This is conditional on the PR merging.
+**CLI/history is the adaptation.** `TestRunHistory` records `tests/.wheelstest/last-run.json` from the CLI (`Module.cfc:11193-11219` at the base; `TestRunHistory.cfc:20-24`, `:66-85`). `$resolveTestBundleSelection` supports core (`Module.cfc:11099`), and the CLI supports `--core`; **local `wheels test --core --failed` / `--failed-first` is now a real flow**, not merely a possible one. The remaining core-specific limits are:
 
-### `--slowest`: CLI printing, not HTTP printing
+1. **No database/engine dimension.** History keys only the dotted bundle name. A bundle can pass on SQLite and fail on MySQL; one file is unsafe across 7 databases × 5 engines + RustCFML. Scope history per database/engine (or per matrix leg) before using `--failed` to decide what CI reruns. The current CLI tests do not cover this core/DB case.
+2. **Raw CI still has no history.** `compat-pr.yml:215-222`, `compat-matrix.yml:536-552`, `tools/test-local.sh:670`, and `tools/test-matrix.sh:285` call the HTTP endpoint directly. They need to invoke `wheels test --core`, persist an artifact/cache, or gain a runner-side history store (not #4760; the runner should not be the writer).
+3. **Weights are shared and unpopulated.** `--write-shard-weights` uses `TestRunHistory.writeShardWeights` (`TestRunHistory.cfc:283-301`), which writes **all** recorded bundles (app + core) to the one `tests/shard-weights.json`; **no file is committed** at this base. Core CI does not shard. Weights can be generated from CLI-recorded core runs, but one map is approximate across databases and the file is shared with app runs.
 
-`--slowest` is parsed and printed by `cli/lucli/Module.cfc`; the runner only returns JSON. The CLI has a `--core` path (`test()` → `runTests` → `/wheels/core/tests`), and the PR's timing display is in that shared CLI path, so **`wheels test --core --slowest=20` should print the core timings without a core-runner change**. The CLI records core results too. However:
+**Cost:** **2–4 engineer-days** to make core history DB/engine-scoped, record it in CI (artifact/cache), and add tests; more if CI is restructured. This is the right next lever because the measured time is body-heavy and dominated by a few bundles: selection/failed-first and sharding target the actual distribution.
 
-- The repo's CI and `tools/test-*.sh` call the raw HTTP endpoint; they will not print a slowest list. Use the JSON (`setupMs` etc.) with a small script, or switch those invocations to `wheels test --core`. A runner-side print would be a new output contract and is not in #4759.
-- There is no core-specific test for `--slowest` in the current CLI suite; add one if this becomes the supported workflow.
+## 3. #4758 — per-spec transaction isolation
 
-**Verdict:** timing data **transfers as-is** (subject to #4759 merging); `--slowest` **needs a CLI/CI adapter** (roughly 0.5–1 day to verify and add a core test; no framework code). This is the cheapest of the four and the prerequisite for deciding where isolation is worthwhile.
+**Mechanism transfers, adoption does not.** `this.isolation = "transaction"` is per bundle; `WheelsTest.runSpec()` wraps each spec and rolls it back (`WheelsTest.cfc:137-177` at the base), with savepoint behavior for model writes and loud per-spec errors for invalid values/`asyncAll` (`:207-262`). The core runner sets `transactionMode = "none"` (`runner.cfm:124`), which is the intended context. But the core suite deliberately exercises the cases isolation cannot cover.
 
-## 3. #4760 — selection, `--failed`, `--failed-first`, `--write-shard-weights`
+**QA screening (comment-stripped):** 84 transaction/savepoint/rollback, 81 DDL, 100 migrator, 13 `$testClient` refs / 12 calls, 8 thread; **union 191**, **427 zero-reference**, **448 after screening** (from 618 specs at `0f15c223a`). The three clear DB-writing candidates (`dispatch.routeModelBindingSpec`, `model.serializeDedupeSpec`, `model.raisedErrorsSpec`) are manual spot-checks. The suite's hazard-bearing bundles include the migrator directory (44 specs including subdirs), model (115 specs; 53 transaction mentions including subdirs), database (19), transaction tests, `$testClient` (13), `beforeAll` (118 in the older broad scan), async/thread, and DDL; these must stay off the opt-in list.
 
-### Runner side: transfers as-is
-
-`vendor/wheels/tests/runner.cfm:216-245` already parses `?onlyBundles=`, `?firstBundles=` and `?bundleSelectionFile=1` through `wheels.wheelstest.BundleSelection`; the app runner uses the same component. The core runner therefore can be asked to run any allowlisted subset of the full suite **without a runner change**. The runner validates names against the discovered scope and returns 400 for invalid selections.
-
-### CLI and last-run: needs adaptation
-
-The last-run file is written by the **CLI**, never by the HTTP runner. `TestRunHistory` records `tests/.wheelstest/last-run.json` after every run (`cli/lucli/services/TestRunHistory.cfc`; `Module.cfc:11393-11398`). The CLI's `--core` path is supported in `$resolveTestBundleSelection` (`Module.cfc:11075-11109`: `scope` is `wheels.tests.specs` for core), and `runTests` records core results, so **local `wheels test --core --failed` / `--failed-first` have a viable code path today**. But:
-
-1. **No DB/engine dimension.** History keys only the dotted bundle name (`TestRunHistory` docblock and `read()`). A core bundle can pass on SQLite and fail on MySQL; one file would mark it passed/failed globally. For the 7-database × 5-engine suite, `--failed` is only safe if history is scoped per database (and ideally engine), e.g. one `last-run` per `--db`/engine or a record key suffix. The current `--failed` test in the CLI has no core/DB coverage. Without that scoping, a core `--failed` run can skip a bundle that only fails on another leg.
-2. **Raw CI has no history.** The workflow's curl has no CLI and writes no `last-run.json`; `--failed` cannot work in the existing CI shape unless CI invokes `wheels test --core`, persists the history artifact/cache across runs, or the runner gains a history store (which is not #4760 and would make the runner a writer of project state).
-3. **The HTTP runner can already consume a file**, but `bundleSelectionFile=1` is `tests/.wheelstest/bundle-selection.json`; something must produce it. The CLI does; raw curl does not.
-
-### Sharding and weights
-
-The core runner already has `?shards`, `?shardWeights=`, `?shardWeightsFile=1` (`runner.cfm:247-284`), and the CLI supports `wheels test --core --shards 8 --shard 3 --shard-weights` (`.ai/wheels/testing/sharding.md:78-91`). **No `tests/shard-weights.json` is committed at this base**, and core CI does not shard. `wheels test --write-shard-weights` writes `tests/shard-weights.json` from the CLI's last-run data (`TestRunHistory.writeShardWeights`), so it can write core weights, but:
-
-- it works only after CLI-recorded runs, not raw CI;
-- it writes one file for all recorded bundles (app + core) and does not accept a scope filter; the core and app runners will ignore names outside their scope, but the two suites share one weights file and a repo with both can mix them;
-- it cannot represent per-database duration differences; one core weights map is only approximate across the matrix.
-
-**Verdict:** runner-side selection **transfers as-is**; CLI flags and last-run require **adaptation** (DB/engine-scoped history, CI recording). For local `--core` use, verify it; for CI, budget **2–4 engineer-days** for history scoping/artifact and tests, more if CI is to be restructured. Do not treat the absence of a committed weights file as existing core-suite value.
+**Why the measurement deprioritises it:** setup+teardown are **6.6%** of spec phase time; body is **93.4%**. Isolation targets cleanup (the small share), not the slow bodies. The 1–2 day pilot+matrix work on three bundles is likely greater than the wall-time payoff; `448` candidates are only a static screen, and any opt-in failure can commit/leak silently for supported-option misuse (DDL on MySQL/Oracle, explicit commits, `$testClient`, `beforeAll`, async, generated IDs). **Keep it optional/deprioritised**, not a required next step; revisit only if timing identifies a bundle whose setup/teardown is materially larger than its body.
 
 ## 4. #4761 — database template
 
-### Migration fingerprint does not apply
+**Migration fingerprint does not apply.** `DatabaseTemplate` fingerprints migration files (`:103`) and `prepare()` calls `TenantMigrator`/`migrateToLatest` (`:293`, `:434-440`); only SQLite and PostgreSQL clone strategies exist (`:263-278`), and no runner calls it. The core fixture has **no migrations**: `populate.cfm` is 835 lines, **38 DDL statements** (37 CREATE: 36 tables + 1 view; 1 DROP), plus seeds. The old draft's "36 CREATE + 1 DROP = 37" missed the view; 38 is the correct DDL total.
 
-`DatabaseTemplate` is migration-driven by construction: `fingerprint(migrationsPath)` hashes migration `.cfc` files (`DatabaseTemplate.cfc:103-118`), `prepare()` calls `TenantMigrator` `migrateToLatest()` (`:293-407`, `:439-455`), and the manifest is a migration manifest. The core fixture is not migrations: `populate.cfm` drops and recreates 36 tables (37 DDL statements) and seeds them before each run. There is no migration directory to fingerprint, and `prepare()` cannot create the core schema by being pointed at an empty directory: it would record an empty migration set and migrate nothing. It is also unused by any runner at this base (#4761's PR says “Nothing calls it yet”), and its clone strategies support only **SQLite and PostgreSQL** (`DatabaseTemplate.cfc:263-278`); MySQL, SQL Server, H2, Oracle and CockroachDB throw `Wheels.TestDatabaseTemplateUnsupported`.
+**The core analogue is a schema/seed snapshot, not a migration template.** It would fingerprint `populate.cfm` (the DDL/seed source), build a template once by running that fixture, and clone it; `DatabaseTemplate`'s migration prepare path cannot be pointed at an empty migration directory to create the core schema. That is a new component/mode, not a configuration change.
 
-### The core analogue: a schema snapshot, not a migration template
-
-A core analogue would be a **schema/seed snapshot**:
-
-1. Build a template database once by running the core fixture setup (`populate.cfm`, or a version of it that takes a target datasource).
-2. Record a manifest based on the content of `populate.cfm` (and any schema/seed source it includes), not on `migrationsPath`.
-3. Clone that pre-populated database for each core run/shard; skip `populate.cfm` when the manifest is current.
-4. Keep the existing clone safety rails and add a new prepare/build path; `DatabaseTemplate`'s migration fingerprint cannot simply be reused.
-
-This is a new `SchemaTemplate`-style component or a mode in `DatabaseTemplate`; it is not a configuration change.
-
-### Would it save enough?
-
-The measured fixed costs in `.ai/wheels/testing/test-suite-wall-time.md` are **app-suite** costs (PMX/CounterPro): CounterPro setup **3–5 min per shard**, PMX gates **13m11s** (`test-suite-wall-time.md:87-91`, `:119`). They are not measurements of the core fixture; do not transfer them. The core fixture cost is one `populate.cfm` per suite request (37 DDL + seed), and **core CI currently runs one full suite per engine/database job with no sharding** (`.github/workflows/compat-pr.yml:222`, `compat-matrix.yml:552`). A template built inside a job and cloned once saves nothing; it only pays off when a job clones it more than once (parallel shards/workers, repeated local runs, or retries). The core suite does not have that shape today, and only two of the seven databases have clone strategies.
-
-**Verdict: does not transfer as-is; schema-snapshot adaptation only, deferred.** A SQLite-only proof would be a few days; SQLite + PostgreSQL plus runner integration is roughly **1–2 engineer-weeks**, and full matrix support is larger. No measured core populate cost justifies that now.
+**Measured value:** fresh SQLite populate is **~0.78 s** (populate=true 0.839/0.795/0.816 vs false 0.037/0.045/0.035), versus app-suite fixed costs of 3–5 min/shard and 13m11s gates in the wall-time memo. Core CI runs one full suite per job with no sharding, so a template built in a job and cloned once saves nothing; only repeated runs/chards would benefit. A SQLite-only proof is days, SQLite+PostgreSQL plus runner integration is roughly **1–2 engineer-weeks**, and full matrix support is larger. **Defer**; the measurement strengthens (not weakens) that call.
 
 ## Core-suite-specific hazards
 
-The app suite has one database and its own migrations; the core suite does not:
-
-- **Failure-path tests are the product.** Specs deliberately create duplicate keys, fail saves, test rollback/commit, nested transactions, advisory locks, and migrator errors. Isolation that changes commit semantics can turn a test of a failure path into a different test, or hide a leak.
-- **DDL and migrator DDL** are common (48 literal DDL, 107 migrator references) and commit implicitly on MySQL and Oracle; a spec-level rollback cannot contain them.
-- **Multiple connections**: `$testClient` (13 specs) and async/thread specs (16) are outside the spec transaction; `beforeAll` rows (118) are outside the rollback too.
-- **The matrix**: 7 databases and 5 main engines plus RustCFML. Savepoint and transaction behavior varies; a bundle green on Lucee/SQLite is not evidence for Adobe/Oracle/MySQL/Oracle/Cockroach. DDL transaction behavior and SQL Server/H2 savepoints need per-engine runs.
-- **A core regression is not one app's regression.** The core suite is the proof for framework behavior; an opt-in that leaves rows or changes callbacks can make a later framework spec fail or pass for the wrong reason. Keep isolation opt-in, run the full matrix for any adopted bundle, and do not use a single SQLite run as the adoption gate.
-- **Shared history/weights**: the CLI's last-run and weights files are per project, not per database/engine; core uses them across a matrix. Scope them or keep core selection local/manual.
+- **Failure paths are the product.** Specs intentionally test failed saves, rollbacks, nested transactions, advisory locks, and migrator errors. Isolation can change the behavior under test or hide a leak.
+- **DDL/migrator:** 81 DDL-referencing and 100 migrator-referencing files (qa); DDL commits implicitly on MySQL/Oracle; migrator tests cannot be rolled back by a spec transaction.
+- **Multiple connections:** `$testClient` (13 refs/12 calls) and threads are outside the spec transaction; `beforeAll` (118 in the older scan) rows survive rollback. The framework documents these limits at `docs/consumer-ai/.ai/testing.md:69`.
+- **Matrix:** 7 databases and 5 JVM/CFML engines plus RustCFML; a green Lucee/SQLite run does not prove Adobe/Oracle/MySQL/Cockroach behavior.
+- **A core regression is a framework regression.** The core suite proves framework behavior; an opt-in that leaks rows or alters transaction callbacks can make a later framework spec pass for the wrong reason. Keep isolation opt-in and do not use a single SQLite run as certification.
 
 ## Recommendation and order
 
-1. **#4759 first — measure, no behavior change.** Once merged, use `wheels test --core --slowest` (or parse the JSON) to find cleanup-heavy bundles. Cost: timing data is free; **0.5–1 day** to verify/add a core CLI test and a CI reader. Do not block on a raw-runner print.
-2. **#4760 second — local selection first, CI later.** Runner-side selection is already there; verify `--core --failed` and then add DB/engine-scoped history if it is to be used across the matrix. **2–4 engineer-days** for the scoping/CI artifact + tests; weights are optional until core CI actually shards.
-3. **#4758 third — narrow pilot only.** Use timing to pick bundles; the 3 clear DB-writing candidates are the starting set. The mechanism is merged; **1–2 engineer-days** to pilot/matrix-run, with any engine bug fix extra. Do not convert the 249 hazard-bearing files or make isolation a default.
-4. **#4761 last — do not port as-is.** If core gets parallel workers or shards, revisit a **schema snapshot** (fingerprint the DDL/seed source, build once, clone SQLite/PostgreSQL); 1–2 weeks for two databases, not a migration-template change. Until then, `populate.cfm` remains the source of truth.
+1. **Finish #4759's core CLI/CI adapter — 0.5–1 day.** The measurement is already done and #4759 is merged; make `wheels test --core --slowest` easy in the core workflow (and add a core CLI test). The raw runner already exposes the JSON keys; no framework change.
+2. **Do #4760 next — 2–4 days.** Add DB/engine-scoped last-run history and a CI recording path for the core matrix; verify `--core --failed` / `--failed-first`. Selection/sharding targets the body-heavy, top-bundle-dominated distribution and is the real lever the measurements expose. Optional later: a core weights file if core CI actually shards.
+3. **Keep #4758 as an optional 1–2-day pilot, not a committed next step.** Setup+teardown are 6.6%; the 448 screened candidates are not runtime-certified. If a timed bundle has cleanup much larger than its body, opt it in and run the full matrix; otherwise leave it out.
+4. **Defer #4761.** The measured core populate cost is ~0.78 s; a schema-snapshot variant is not justified without parallel core workers/shards and broader clone support.
 
-**Net:** timing data is the one cheap transfer; selection is already a runner-side contract but its CLI/history layer needs a core-aware database/engine scope; isolation is a narrow opt-in with a small candidate pool; the migration-based database template does not apply and a schema-snapshot analogue is not justified by current core-suite measurements.
+**What the measurement changes vs. the old draft:** the #4759 "first, measure" step is complete; the order now starts with finishing its adapter and moves #4760 to the next active lever. The body/setup split (93.4% body) deprioritises #4758, and the measured populate (~0.78 s) strengthens deferring #4761. The dominant cost is a few slow bundles (top 10 = 60.8% of clean bundle time) and browser bundles in the Playwright-missing full run (top 3 = 80%, top 10 = 91%); clean browser-inclusive timing and the internal work of `SimpleLockRestartSpec` (15.4 s) are the next measurement targets, not isolation.
+
+## What is not verified / limits
+
+- **Environment:** qa measured **Lucee 7.0.5.41 + SQLite on local macOS arm64**, not a CI runner/container. Other engines/databases (CI's 7 databases × 5 engines + RustCFML) were not measured.
+- **Browser-inclusive timing is not clean:** the full 305.25 s run had Playwright missing (1 fail, 32 error, 153 skip); browser-bundle weights are from timeout-dominated runs. A clean browser-inclusive run is unmeasured.
+- **Phase decomposition:** qa timed #4759 head `8a14817da` (before the current-develop state), not `26044c098`; the clean 60.15 s is the non-browser run. `beforeAll`/`afterAll` and suite-level residual (~2.8 s) are not decomposed by #4759.
+- **Classification is static screening:** no spec was run with isolation; 448 candidates are not certified; 3 candidates are manual spot-checks.
+- **Fixture:** MySQL populate was not measured; only SQLite. The 38 DDL count includes 36 tables + 1 view + 1 drop.
+- **Selection:** `tests/shard-weights.json` and `tests/.wheelstest/last-run.json` are absent; no weighted-shard balance or current core weights freshness was measured.
+- **No Adobe/patch/engine certification was attempted here**; this is a feasibility note for the core test infrastructure, not a support claim for current Adobe patches.
