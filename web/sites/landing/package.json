@@ -17,6 +17,6 @@
 	},
 	"devDependencies": {
 		"@astrojs/check": "^0.9.4",
-		"typescript": "^5.7.2"
+		"typescript": "^7.0.2"
 	}
 }
