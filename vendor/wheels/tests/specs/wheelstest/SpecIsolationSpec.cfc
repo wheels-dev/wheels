@@ -162,16 +162,16 @@ component extends="wheels.WheelsTest" {
 						bundles = ["wheels.tests.resources.wheelstest.SpecIsolationNestedFixture"]
 					);
 					testBox.runRaw();
-					// Lucee and RustCFML act on `transaction action="commit"` inside a nested block at
-					// once: the spec's transaction is committed up to that point, and those rows are
-					// out of the rollback's reach. That is the documented limit of the tier there.
-					// BoxLang and Adobe ColdFusion keep a nested block's commit inside the outer
-					// transaction, so the rows still roll back with the spec. BoxLang also has a
-					// `lucee` key in its server scope, hence the second test.
-					var commitsOuter = StructKeyExists(server, "lucee") && !StructKeyExists(server, "boxlang");
+					// Lucee, Adobe ColdFusion and RustCFML act on `transaction action="commit"` inside a
+					// nested block at once: the spec's transaction is committed up to that point, and
+					// those rows are out of the rollback's reach. That is the documented limit of the
+					// tier there. BoxLang alone keeps a nested block's commit inside the outer
+					// transaction, so the rows still roll back with the spec. Measured on the PR legs
+					// for Lucee 7, Adobe 2023, BoxLang and RustCFML.
+					var commitsOuter = !StructKeyExists(server, "boxlang");
 					expect(g.model("tag").count(where = "name = 'iso-committed'", reload = true)).toBe(
 						commitsOuter ? 1 : 0,
-						"rows written before an explicit commit: committed for real on Lucee and RustCFML, rolled back elsewhere"
+						"rows written before an explicit commit: rolled back on BoxLang, committed for real on the other engines"
 					);
 					expect(g.model("tag").count(where = "name = 'iso-after-commit'", reload = true)).toBe(
 						0,

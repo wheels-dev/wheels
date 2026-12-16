@@ -128,7 +128,7 @@ component extends="wheels.wheelstest.system.BaseSpec" {
      *
      * What the rollback cannot reach: writes made on another connection (a thread the spec
      * starts, a request made through $testClient()), writes the code under test commits itself
-     * with `transaction action="commit"` (on Lucee and RustCFML, which commit the spec's
+     * with `transaction action="commit"` (every engine but BoxLang commits the spec's
      * transaction there), rows created in beforeAll, and statements the database commits by
      * itself (DDL on MySQL and Oracle). Specs that need any of those keep the default.
      *

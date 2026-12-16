@@ -66,7 +66,7 @@ component extends="wheels.WheelsTest" {
 
 Each spec then runs, with its `beforeEach` and `afterEach`, in one transaction that the runner rolls back when the spec ends, so the file needs no cleanup code. Model writes behave as in the application: one that fails undoes its own writes only (it runs behind a savepoint), and `afterCommit` / `afterRollback` fire when its own transaction would have ended.
 
-Not covered, so leave the setting off for specs that depend on them: requests through `$testClient()` and threads (another connection), code that runs `transaction action="commit"` (on Lucee, where it commits the spec's transaction), rows created in `beforeAll`, DDL on MySQL and Oracle, and `asyncAll` suites. Generated ids are not rolled back; do not assert on their values.
+Not covered, so leave the setting off for specs that depend on them: requests through `$testClient()` and threads (another connection), code that runs `transaction action="commit"` (it commits the spec's transaction on every engine but BoxLang), rows created in `beforeAll`, DDL on MySQL and Oracle, and `asyncAll` suites. Generated ids are not rolled back; do not assert on their values.
 
 ## Counting the queries a call sends (4.2+)
 
