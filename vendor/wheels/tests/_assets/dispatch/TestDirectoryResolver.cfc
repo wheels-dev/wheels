@@ -41,6 +41,15 @@ component {
 	}
 
 	/**
+	 * The app runner's allowlist pattern, for callers that validate other
+	 * dotted paths against the same rule (wheels.wheelstest.BundleSelection
+	 * checks `onlyBundles` / `firstBundles` with it).
+	 */
+	public string function acceptedPathPattern() {
+		return variables.ACCEPTED_PATH_REGEX;
+	}
+
+	/**
 	 * Resolve a requested directory against an allowlist while recording
 	 * whether the request was rejected (and silently replaced by the
 	 * default). Parameterized by `defaultDirectory` / `allowlistPattern` so
@@ -176,6 +185,11 @@ component {
 			meta["bundlesSelected"] = arguments.shard.bundlesSelected;
 			meta["shardCount"] = arguments.shard.shardCount;
 			meta["shardIndex"] = arguments.shard.shardIndex;
+			// Bundle selection (?onlyBundles=...): requested bundles the runner
+			// did not discover. Only present when there are any.
+			if (StructKeyExists(arguments.shard, "bundlesNotFound") && ArrayLen(arguments.shard.bundlesNotFound)) {
+				meta["bundlesNotFound"] = arguments.shard.bundlesNotFound;
+			}
 		}
 		var metaJson = SerializeJSON(meta);
 		var body = Trim(arguments.resultJson);

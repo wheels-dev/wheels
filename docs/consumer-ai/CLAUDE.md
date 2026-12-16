@@ -50,7 +50,7 @@ Open the file for a topic before working on it:
 - Background jobs: `.ai/jobs.md`
 - Sending email (mailers): `.ai/mailers.md`
 - Server-sent events: `.ai/sse.md`
-- Changing settings in specs: `.ai/testing.md`
+- Spec settings, `--failed` reruns: `.ai/testing.md`
 - Upgrading, changed APIs: `.ai/upgrading.md`
 - Guides, `/wheels/ai`: `.ai/README.md`
 

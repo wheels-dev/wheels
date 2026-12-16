@@ -250,6 +250,38 @@
             arraySort(local.sortedBundles, "textNoCase");
             local.bundlesDiscovered = ArrayLen(local.sortedBundles);
 
+            // Optional explicit bundle selection — same contract as the core runner
+            // (wheels.wheelstest.BundleSelection): ?onlyBundles=a.b.C,d.e.F runs
+            // only those bundles of the discovered scope (`wheels test --failed`),
+            // ?firstBundles=... runs them first (`--failed-first`), and
+            // ?bundleSelectionFile=1 reads both lists from
+            // tests/.wheelstest/bundle-selection.json. Names must pass the directory
+            // allowlist, and only bundles discovered above can be selected.
+            local.bundleSelector = new wheels.wheelstest.BundleSelection();
+            local.bundlesNotFound = [];
+            try {
+                local.bundleSelection = local.bundleSelector.parse(
+                    requestUrl = url,
+                    allowlistPattern = local.dirResolver.acceptedPathPattern()
+                );
+                local.bundleSelected = local.bundleSelector.select(
+                    bundles = local.sortedBundles,
+                    selection = local.bundleSelection
+                );
+                local.sortedBundles = local.bundleSelected.bundles;
+                local.bundlesNotFound = local.bundleSelected.notFound;
+            } catch (Wheels.InvalidBundleSelection e) {
+                cfheader(statuscode = "400");
+                cfcontent(type = "application/json");
+                writeOutput(SerializeJSON({
+                    "success" = false,
+                    "error" = "Invalid bundle selection",
+                    "detail" = e.message,
+                    "bundlesNotFound" = ListToArray(e.detail)
+                }));
+                abort;
+            }
+
             // Optional deterministic shard selection — same contract as the core
             // runner (wheels.wheelstest.ShardRequest): ?shards=N&shard=K, inline
             // shardWeights (encoded cap) or shardWeightsFile=1 reading
@@ -280,6 +312,11 @@
                 }));
                 abort;
             }
+            // ?firstBundles=...: move those bundles to the front of what runs.
+            local.sortedBundles = local.bundleSelector.prioritize(
+                bundles = local.sortedBundles,
+                selection = local.bundleSelection
+            );
             testBox.setBundles(local.sortedBundles);
             local.bundlesSelected = ArrayLen(local.sortedBundles);
 
@@ -289,6 +326,12 @@
                 scope = local.testScope,
                 bundlesDiscovered = local.bundlesDiscovered
             );
+            if (ArrayLen(local.bundlesNotFound)) {
+                ArrayAppend(
+                    local.scopeWarnings,
+                    local.bundleSelector.notFoundWarning(notFound = local.bundlesNotFound)
+                );
+            }
             if (!local.testDirectoryExists) {
                 ArrayAppend(
                     local.scopeWarnings,
@@ -380,7 +423,8 @@
                         shard = {
                             bundlesSelected = local.bundlesSelected,
                             shardCount = local.shardCount,
-                            shardIndex = local.shardIndex
+                            shardIndex = local.shardIndex,
+                            bundlesNotFound = local.bundlesNotFound
                         }
                     ));
                 } else {

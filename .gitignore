@@ -43,6 +43,8 @@ cli/tests/*
 !cli/tests/specs/
 test-output/
 tests/_output/
+# wheels test: last-run results and bundle selection (--failed, --failed-first)
+tests/.wheelstest/
 .worktrees/
 .grove/
 .claude/settings.local.json

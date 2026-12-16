@@ -44,6 +44,30 @@ forgetCachedQueries(all = true);        // every model's cached results this req
 
 `forgetCachedQueries()` drops the per-request finder cache (`cacheQueriesDuringRequest`). Called on a model it scopes to that model; from a controller/view/job pass a model name or `all = true` (a bare call outside a model throws rather than silently wiping everything). Prefer it over reaching into the reserved `request.wheels["$queryCache"]` key.
 
+## Rolling back what each spec writes (4.2+)
+
+Specs do not roll back by default: a row one spec creates is visible to the next. A spec file opts in from its component body:
+
+```cfm
+component extends="wheels.WheelsTest" {
+
+    this.isolation = "transaction";
+
+    function run() {
+        describe("Post", () => {
+            it("creates a post", () => {
+                model("Post").create(title = "Temp", body = "B");
+                expect(model("Post").count(where = "title='Temp'", reload = true)).toBe(1);
+            });
+        });
+    }
+}
+```
+
+Each spec then runs, with its `beforeEach` and `afterEach`, in one transaction that the runner rolls back when the spec ends, so the file needs no cleanup code. Model writes behave as in the application: one that fails undoes its own writes only (it runs behind a savepoint), and `afterCommit` / `afterRollback` fire when its own transaction would have ended.
+
+Not covered, so leave the setting off for specs that depend on them: requests through `$testClient()` and threads (another connection), code that runs `transaction action="commit"` (it commits the spec's transaction on every engine but BoxLang), rows created in `beforeAll`, DDL on MySQL and Oracle, and `asyncAll` suites. Generated ids are not rolled back; do not assert on their values.
+
 ## Counting the queries a call sends (4.2+)
 
 `assertQueries(count, callback)`, `assertNoQueries(callback)`, `assertQueriesMatch(pattern, callback, count = "")`, `assertNoQueriesMatch(pattern, callback)` and `recordQueries(callback)` (returns `[{sql, dataSource}]`) count the SQL statements the model layer sends while `callback` runs. They're in every `wheels.WheelsTest` spec. They return the callback's result, take an optional `dataSource` filter, nest, and list the statements on failure with each bound value as `?` (a value written into the SQL with `parameterize = false` appears as written).
@@ -118,6 +142,18 @@ travelTo("2026-10-04 12:00:00", function() {
 ```
 
 Features that read the clock through the seam (`$now()` / `$tick()`) honour it: cache expiry and culling, the RateLimiter rate-limit windows, and model `createdAt`/`updatedAt` timestamps. The override is request-scoped and restored after the callback (even if it throws), so it never leaks into another spec. It does not reach a separate `$testClient()` request (that runs its own request); test in-process code with it.
+
+## Rerunning only the specs that failed
+
+`wheels test` records each bundle's result (one spec file: passed, failed or errored, with its duration) in `tests/.wheelstest/last-run.json`. A filtered run updates only the bundles it ran. Use the record to keep the fix loop short on a large suite:
+
+```bash
+wheels test --failed                  # rerun only the bundles that failed or errored last time
+wheels test --failed --filter=models  # the same, limited to one directory
+wheels test --failed-first            # the whole scope, last time's failures first
+```
+
+`--failed` never falls back to the full suite: with no recorded run it exits non-zero, and with no recorded failure it prints a notice and runs nothing. Run the whole suite once (`wheels test`) before relying on it, and again before you call the work done. `tests/.wheelstest/` is local state; don't commit it.
 
 ## Finding slow specs (4.2+)
 

@@ -127,7 +127,7 @@ wheels test migrate tests --recursive
 
 ## Tips
 
-1. Tests run in transactions that roll back automatically
+1. Specs do not roll back by default: add `this.isolation = "transaction";` to a spec file and each of its specs runs in a transaction that is rolled back when it ends
 2. Use descriptive test names that explain the behavior
 3. Follow the AAA pattern: Arrange, Act, Assert
 4. Run tests before committing code

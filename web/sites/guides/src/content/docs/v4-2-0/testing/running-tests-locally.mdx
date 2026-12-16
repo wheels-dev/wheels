@@ -14,6 +14,7 @@ Your app's specs live under `tests/specs/` and run through the framework's built
 
 - Running the suite with the wheels CLI — and without it
 - Filtering by directory or a single spec, in both paths
+- Rerunning only the spec files that failed last time
 - How the test database behaves
 - The common failure modes and their fixes
 
@@ -37,6 +38,12 @@ wheels test --filter=controllers
 wheels test --filter=UserSpec
 wheels test --filter=tests.specs.models.UserSpec
 
+# Rerun only the spec files that failed last time
+wheels test --failed
+
+# Run everything, with last time's failures first
+wheels test --failed-first
+
 # Pick a reporter — simple (default), json, tap
 wheels test --reporter=tap
 
@@ -44,11 +51,27 @@ wheels test --reporter=tap
 wheels test --ci
 ```
 
-The supported flags are `--filter=<dir>`, `--reporter=<simple|json|tap>`, `--verbose` / `-v`, `--ci`, `--no-test-db` (don't auto-swap to the `<datasource>_test` test database), `--base-path=<path>` (URL prefix for subfolder-mounted apps — auto-derived from `WHEELS_SUBPATH` or `set(subpath=...)` when omitted), `--test-timeout=<seconds>` (how long to wait for the suite, default 900; also `WHEELS_TEST_TIMEOUT`), and `--slowest=<N>` with `--sql-counts` (see [Finding slow specs](#finding-slow-specs)). A positional argument acts as the filter. There's also `--core` (with `--db=`) for running the framework's own suite — see [the framework-testing page](/v4-2-0/contributing/running-framework-tests/).
+The supported flags are `--filter=<dir>`, `--failed`, `--failed-first`, `--reporter=<simple|json|tap>`, `--verbose` / `-v`, `--ci`, `--no-test-db` (don't auto-swap to the `<datasource>_test` test database), `--base-path=<path>` (URL prefix for subfolder-mounted apps — auto-derived from `WHEELS_SUBPATH` or `set(subpath=...)` when omitted), `--test-timeout=<seconds>` (how long to wait for the suite, default 900; also `WHEELS_TEST_TIMEOUT`), and `--slowest=<N>` with `--sql-counts` (see [Finding slow specs](#finding-slow-specs)). A positional argument acts as the filter. There's also `--core` (with `--db=`) for running the framework's own suite — see [the framework-testing page](/v4-2-0/contributing/running-framework-tests/).
 
 <Aside type="note" title="The test database">
 By default `wheels test` swaps your app onto a test copy of its datasource (`<datasource>_test` — for a fresh `wheels new` app that's the `db/test.sqlite` file scaffolded next to `db/development.sqlite`). First run against an empty test DB, the framework includes `tests/populate.cfm` so you can build schema and fixtures; subsequent runs reuse it. Pass `--no-test-db` to run against your development database instead.
 </Aside>
+
+### Rerunning only what failed
+
+On a large suite the slow part of fixing a failure is waiting for every other spec. `wheels test` remembers the outcome of each bundle (one spec file) from the last run in `tests/.wheelstest/last-run.json`, and two flags use it:
+
+```bash title="your shell — in your app root"
+wheels test                  # full run: three spec files fail
+wheels test --failed         # reruns only those three
+wheels test --failed         # after a fix: only the ones still failing
+wheels test --failed-first   # the whole suite again, the old failures first
+```
+
+- **`--failed`** reruns only the bundles that failed or errored in the last recorded run. Add `--filter=models` to keep it to one directory. If there is no recorded run it stops with an error, and if no failure is recorded it prints a notice and runs nothing. It never runs the full suite on its own.
+- **`--failed-first`** runs everything in scope but starts with the recorded failures, so a spec that is still broken shows up in the first seconds.
+
+A filtered run updates only the bundles it ran, so the record stays complete while you work in one directory. The file is local state and is ignored by git. The full behaviour, including the runner parameters behind the flags, is in the [`wheels test` reference](/v4-2-0/command-line-tools/wheels-commands/testing/#rerunning-failures).
 
 ## Without the wheels CLI
 
@@ -80,9 +103,11 @@ An unrecognized `directory=` value is ignored and the **full** suite runs instea
 | By directory | `wheels test models` | `&directory=tests.specs.models` |
 | One category of many | `wheels test --filter=controllers` | `&directory=tests.specs.controllers` |
 | One spec file | `wheels test --filter=UserSpec` | `&directory=tests.specs.models.UserSpec` |
+| Last run's failures | `wheels test --failed` | `&onlyBundles=tests.specs.models.UserSpec,tests.specs.models.PostSpec` |
+| Last run's failures first | `wheels test --failed-first` | `&firstBundles=tests.specs.models.UserSpec` |
 | Skip in source | `xdescribe(...)` / `xit(...)` — built into WheelsTest | same |
 
-WheelsTest doesn't ship tag-based include/exclude filtering at this release; directory or single-file filtering plus `xdescribe`/`xit` in the spec source is the supported granularity.
+WheelsTest doesn't ship tag-based include/exclude filtering at this release; directory, single-file or named-bundle filtering plus `xdescribe`/`xit` in the spec source is the supported granularity.
 
 ## Finding slow specs
 
