@@ -512,6 +512,8 @@ component extends="modules.BaseModule" {
 			.option(name = "shards",    default = "", description = "Run one deterministic shard of the suite: total number of shards (1..64). Combine with --shard; each shard needs its own app instance/database")
 			.option(name = "shard",     default = "", description = "1-based shard to run (1..--shards). Default 1")
 			.flag(name = "shard-weights", default = false, description = "Weight shard selection by tests/shard-weights.json (bundle name -> seconds). Requires --shards > 1")
+			.option(name = "slowest",   default = "", description = "After the summary, list the N slowest specs (1..1000) with their setup / body / teardown milliseconds. Simple reporter only")
+			.flag(name = "sql-counts", default = false, description = "Count the SQL statements the model layer sends in each spec: adds sqlCount and per-phase counts to the JSON and a column to the --slowest list")
 			.flag(name = "verbose", default = false, description = "Print per-spec detail instead of the summary rollup")
 			.flag(name = "ci",      default = false, description = "CI mode output")
 			.flag(name = "core",    default = false, description = "Run the framework core suite (vendor/wheels/tests) instead of the app suite")
@@ -975,7 +977,8 @@ component extends="modules.BaseModule" {
 					"  wheels test tests/specs/models               Run one folder (a path)",
 					"  wheels test --filter=UserSpec                Run one spec file, by name",
 					"  wheels test tests/specs/models/UserSpec.cfc  Run one spec file, by path",
-					"  wheels test --reporter=json                  Print the raw JSON result"
+					"  wheels test --reporter=json                  Print the raw JSON result",
+					"  wheels test --slowest=10 --sql-counts        List the 10 slowest specs, by phase"
 				];
 			case "framework":
 				return [
@@ -1527,7 +1530,9 @@ component extends="modules.BaseModule" {
 	 * the spec filter; `--reporter` and `--db` are options (`--db` is also tracked
 	 * as explicit so the runner can tell an implicit default from a chosen one);
 	 * `--verbose`/`--ci`/`--core` are flags; `--no-test-db` (test-db=false) maps to
-	 * useTestDB. A bare positional is the filter, and `-v` arrives as a positional
+	 * useTestDB. `--slowest=N` (1..1000, validated here) sizes the slowest-spec
+	 * list and `--sql-counts` asks the runner for per-spec SQL counts.
+	 * A bare positional is the filter, and `-v` arrives as a positional
 	 * (LuCLI only normalizes --x/--no-x) and toggles verbose. The space-separated
 	 * option forms (`--filter x`) are dropped for `--filter=x` — LuCLI delivers the
 	 * space form as a bare flag + a separate positional, not a named value (#2861).
@@ -1598,8 +1603,19 @@ component extends="modules.BaseModule" {
 		}
 		var shardRequested = len(trim(parsed.shards)) || len(trim(parsed.shard)) || shardWeights;
 
+		// --slowest=N: how many specs the slowest-spec list shows; 0 is off.
+		var slowest = 0;
+		if (len(trim(parsed.slowest))) {
+			if (!isNumeric(trim(parsed.slowest)) || val(trim(parsed.slowest)) != int(val(trim(parsed.slowest))) || val(trim(parsed.slowest)) < 1 || val(trim(parsed.slowest)) > 1000) {
+				throw(type = "Wheels.InvalidArguments", message = "wheels test: --slowest must be an integer between 1 and 1000.");
+			}
+			slowest = int(val(trim(parsed.slowest)));
+		}
+
 		return {
 			filter = filter,
+			slowest = slowest,
+			sqlCounts = parsed["sql-counts"],
 			shardRequested = shardRequested,
 			shardCount = shardCount,
 			shardIndex = shardIndex,
@@ -1719,7 +1735,8 @@ component extends="modules.BaseModule" {
 		return runTests(
 			filter, reporter, format, verboseOutput, coreTests,
 			db, ciMode, useTestDB, dbExplicit, basePath, timeoutSeconds,
-			opts.shardRequested, opts.shardCount, opts.shardIndex, opts.shardWeights
+			opts.shardRequested, opts.shardCount, opts.shardIndex, opts.shardWeights,
+			opts.slowest, opts.sqlCounts
 		);
 	}
 
@@ -10995,7 +11012,9 @@ component extends="modules.BaseModule" {
 		boolean shardRequested = false,
 		numeric shardCount = 1,
 		numeric shardIndex = 1,
-		boolean shardWeights = false
+		boolean shardWeights = false,
+		numeric slowest = 0,
+		boolean sqlCounts = false
 	) {
 		var serverPort = $requireOwnRunningServer($testServerHints());
 
@@ -11089,6 +11108,7 @@ component extends="modules.BaseModule" {
 			if (arguments.shardRequested) {
 				out("Shard " & arguments.shardIndex & "/" & arguments.shardCount & (arguments.shardWeights ? " (weighted)" : ""), "cyan");
 			}
+			testUrl = $appendTestSqlCountsParam(testUrl = testUrl, sqlCounts = arguments.sqlCounts);
 
 			var httpResult = makeHttpRequest(testUrl, arguments.timeoutSeconds * 1000);
 
@@ -11121,7 +11141,7 @@ component extends="modules.BaseModule" {
 							break;
 						case "simple":
 						default:
-							displayTestResults(result, verboseOutput, resolvedDir, ciMode, !len(filter), coreTests);
+							displayTestResults(result, verboseOutput, resolvedDir, ciMode, !len(filter), coreTests, arguments.slowest);
 					}
 				}
 
@@ -11322,7 +11342,8 @@ component extends="modules.BaseModule" {
 		string testDirectory = "",
 		boolean ciMode = false,
 		boolean defaultScope = false,
-		boolean coreTests = false
+		boolean coreTests = false,
+		numeric slowest = 0
 	) {
 		if (!isStruct(result)) {
 			out(serializeJSON(result));
@@ -11369,6 +11390,13 @@ component extends="modules.BaseModule" {
 		if (arguments.ciMode) {
 			for (var annotation in $buildCiAnnotations(arguments.result)) {
 				out(annotation);
+			}
+		}
+
+		// --slowest=N: where the time went, after the normal summary.
+		if (arguments.slowest > 0) {
+			for (var slowestLine in $slowestSpecLines(result = arguments.result, limit = arguments.slowest)) {
+				out(slowestLine);
 			}
 		}
 	}
@@ -11663,6 +11691,163 @@ component extends="modules.BaseModule" {
 		for (var inner in (arguments.suite.suiteStats ?: [])) {
 			$skipWalkSuite(inner, arguments.ctx);
 		}
+	}
+
+	/**
+	 * The lines `wheels test --slowest=N` prints after the summary: the N slowest
+	 * specs with the milliseconds each spent in setup (beforeEach), body and
+	 * teardown (afterEach), then how the time splits across every timed spec.
+	 * A spec has the phase keys (`setupMs`, `bodyMs`, `teardownMs`) when its
+	 * bundle extends wheels.WheelsTest on a Wheels version that reports them;
+	 * one without them shows its total and a dash for each phase. The SQL
+	 * column appears when the run counted statements (`--sql-counts`). Pure, so
+	 * specs can pin it.
+	 */
+	public array function $slowestSpecLines(required any result, required numeric limit) {
+		var lines = [];
+		var timings = $collectSpecTimings(arguments.result);
+		var specCount = arrayLen(timings.specs);
+		if (arguments.limit < 1 || specCount == 0) {
+			return lines;
+		}
+		var shown = min(int(arguments.limit), specCount);
+		var showSql = timings.counted > 0;
+		arrayAppend(lines, "");
+		arrayAppend(lines, "Slowest #shown# of #specCount# specs (ms):");
+		arrayAppend(
+			lines,
+			rJustify("total", 8) & rJustify("setup", 8) & rJustify("body", 8) & rJustify("teardown", 10)
+				& (showSql ? rJustify("sql", 7) : "") & "  spec"
+		);
+		for (var i = 1; i <= shown; i++) {
+			var row = timings.specs[i];
+			arrayAppend(
+				lines,
+				rJustify(numberFormat(row.total, "0"), 8)
+					& rJustify(row.timed ? numberFormat(row.setup, "0") : "-", 8)
+					& rJustify(row.timed ? numberFormat(row.body, "0") : "-", 8)
+					& rJustify(row.timed ? numberFormat(row.teardown, "0") : "-", 10)
+					& (showSql ? rJustify(row.counted ? numberFormat(row.sql, "0") : "-", 7) : "")
+					& "  " & row.name
+			);
+		}
+		if (timings.timed == 0) {
+			arrayAppend(lines, "No setup / body / teardown split: it comes from spec bundles that extend wheels.WheelsTest, on a Wheels version that reports setupMs, bodyMs and teardownMs.");
+			return lines;
+		}
+		var phaseTotal = timings.setup + timings.body + timings.teardown;
+		arrayAppend(
+			lines,
+			"Time by phase across #timings.timed# timed specs: "
+				& "setup #numberFormat(timings.setup, '0')# ms (#$timingShare(timings.setup, phaseTotal)#%), "
+				& "body #numberFormat(timings.body, '0')# ms (#$timingShare(timings.body, phaseTotal)#%), "
+				& "teardown #numberFormat(timings.teardown, '0')# ms (#$timingShare(timings.teardown, phaseTotal)#%)"
+		);
+		if (showSql) {
+			arrayAppend(
+				lines,
+				"SQL statements (model layer) across #timings.counted# counted specs: #numberFormat(timings.sql, '0')# "
+					& "(setup #numberFormat(timings.setupSql, '0')#, body #numberFormat(timings.bodySql, '0')#, teardown #numberFormat(timings.teardownSql, '0')#)"
+			);
+		}
+		return lines;
+	}
+
+	/**
+	 * Every spec that ran in a TestBox result, slowest first, with its phase
+	 * milliseconds and SQL count where the result has them, plus the sums over
+	 * the timed and the counted specs. A spec that never started (skipped, with
+	 * no phase keys) is left out. Pure, so specs can pin it.
+	 */
+	public struct function $collectSpecTimings(required any result) {
+		var ctx = {
+			specs: [], timed: 0, counted: 0,
+			setup: 0, body: 0, teardown: 0,
+			sql: 0, setupSql: 0, bodySql: 0, teardownSql: 0
+		};
+		if (!isStruct(arguments.result)) {
+			return ctx;
+		}
+		for (var bundle in (arguments.result.bundleStats ?: [])) {
+			for (var suite in (bundle.suiteStats ?: [])) {
+				$timingWalkSuite(suite, bundle.name ?: "", ctx);
+			}
+		}
+		// Slowest first; specs with the same duration keep the order they ran in.
+		arraySort(ctx.specs, function(a, b) {
+			if (a.total != b.total) {
+				return a.total > b.total ? -1 : 1;
+			}
+			if (a.order != b.order) {
+				return a.order < b.order ? -1 : 1;
+			}
+			return 0;
+		});
+		return ctx;
+	}
+
+	/**
+	 * Recursively collect one suite's specs (and its nested suites') into ctx.
+	 * `path` is the bundle name and the names of the suites above this one.
+	 */
+	private void function $timingWalkSuite(required any suite, required string path, required struct ctx) {
+		var suitePath = arguments.path;
+		var suiteName = trim(arguments.suite.name ?: "");
+		if (len(suiteName)) {
+			suitePath = len(suitePath) ? suitePath & " > " & suiteName : suiteName;
+		}
+		for (var spec in (arguments.suite.specStats ?: [])) {
+			var timed = structKeyExists(spec, "setupMs") && structKeyExists(spec, "bodyMs") && structKeyExists(spec, "teardownMs");
+			if ((spec.status ?: "") == "Skipped" && !timed) {
+				continue;
+			}
+			var specName = spec.name ?: "(unnamed)";
+			var row = {
+				name: len(suitePath) ? suitePath & " > " & specName : specName,
+				order: arrayLen(arguments.ctx.specs) + 1,
+				total: $timingNumber(spec, "totalDuration"),
+				timed: timed,
+				setup: $timingNumber(spec, "setupMs"),
+				body: $timingNumber(spec, "bodyMs"),
+				teardown: $timingNumber(spec, "teardownMs"),
+				counted: structKeyExists(spec, "sqlCount"),
+				sql: $timingNumber(spec, "sqlCount")
+			};
+			arrayAppend(arguments.ctx.specs, row);
+			if (row.timed) {
+				arguments.ctx.timed++;
+				arguments.ctx.setup += row.setup;
+				arguments.ctx.body += row.body;
+				arguments.ctx.teardown += row.teardown;
+			}
+			if (row.counted) {
+				arguments.ctx.counted++;
+				arguments.ctx.sql += row.sql;
+				arguments.ctx.setupSql += $timingNumber(spec, "setupSqlCount");
+				arguments.ctx.bodySql += $timingNumber(spec, "bodySqlCount");
+				arguments.ctx.teardownSql += $timingNumber(spec, "teardownSqlCount");
+			}
+		}
+		for (var inner in (arguments.suite.suiteStats ?: [])) {
+			$timingWalkSuite(inner, suitePath, arguments.ctx);
+		}
+	}
+
+	/**
+	 * A numeric key of a spec's stats, or 0 when it is missing or not a number.
+	 */
+	private numeric function $timingNumber(required struct spec, required string key) {
+		if (structKeyExists(arguments.spec, arguments.key) && isNumeric(arguments.spec[arguments.key])) {
+			return val(arguments.spec[arguments.key]);
+		}
+		return 0;
+	}
+
+	/**
+	 * `part` as a whole percentage of `whole`, 0 when there is nothing to divide.
+	 */
+	private numeric function $timingShare(required numeric part, required numeric whole) {
+		return arguments.whole > 0 ? round(arguments.part / arguments.whole * 100) : 0;
 	}
 
 	/**
@@ -14093,6 +14278,15 @@ component extends="modules.BaseModule" {
 			local.rv &= "&shardWeightsFile=1";
 		}
 		return local.rv;
+	}
+
+	/**
+	 * Append `sqlCounts=true` to a test-runner URL when `--sql-counts` was given:
+	 * the run then counts the SQL statements the model layer sends in each spec.
+	 * Public `$`-prefixed so specs can test the URL without a live server.
+	 */
+	public string function $appendTestSqlCountsParam(required string testUrl, boolean sqlCounts = false) {
+		return arguments.sqlCounts ? arguments.testUrl & "&sqlCounts=true" : arguments.testUrl;
 	}
 
 	/**

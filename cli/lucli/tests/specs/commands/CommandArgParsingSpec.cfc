@@ -466,6 +466,36 @@ component extends="wheels.wheelstest.system.BaseSpec" {
 				).toBe(base & "&shards=1&shard=1");
 			});
 
+			it("defaults the slowest-spec list and SQL counting off", () => {
+				var o = probe.$parseTestArgs({});
+				expect(o.slowest).toBe(0);
+				expect(o.sqlCounts).toBeFalse();
+			});
+
+			it("parses --slowest=N and --sql-counts", () => {
+				var o = probe.$parseTestArgs({slowest: "15", "sql-counts": true});
+				expect(o.slowest).toBe(15);
+				expect(o.sqlCounts).toBeTrue();
+				expect(probe.$parseTestArgs({slowest: "1"}).slowest).toBe(1);
+				expect(probe.$parseTestArgs({slowest: "1000"}).slowest).toBe(1000);
+			});
+
+			it("rejects a --slowest that is not an integer from 1 to 1000, before any HTTP call", () => {
+				expect(function() { probe.$parseTestArgs({slowest: "0"}); }).toThrow("Wheels.InvalidArguments");
+				expect(function() { probe.$parseTestArgs({slowest: "1001"}); }).toThrow("Wheels.InvalidArguments");
+				expect(function() { probe.$parseTestArgs({slowest: "2.5"}); }).toThrow("Wheels.InvalidArguments");
+				expect(function() { probe.$parseTestArgs({slowest: "many"}); }).toThrow("Wheels.InvalidArguments");
+				// A bare --slowest arrives as slowest=true: a flag, not a value.
+				expect(function() { probe.$parseTestArgs({slowest: "true"}); }).toThrow("Wheels.InvalidArguments");
+			});
+
+			it("appends sqlCounts=true to the runner URL only for --sql-counts", () => {
+				var base = "/wheels/app/tests?format=json";
+				expect(probe.$appendTestSqlCountsParam(testUrl = base)).toBe(base);
+				expect(probe.$appendTestSqlCountsParam(testUrl = base, sqlCounts = false)).toBe(base);
+				expect(probe.$appendTestSqlCountsParam(testUrl = base, sqlCounts = true)).toBe(base & "&sqlCounts=true");
+			});
+
 			it("lower-cases --db, since the core runner matches its dialect list case-sensitively", () => {
 				// `--db=MySQL` passed the case-insensitive choice check but the
 				// runner's listFind() missed it and used the default datasource.
