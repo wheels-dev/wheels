@@ -235,8 +235,10 @@ component extends="wheels.WheelsTest" {
 						eventName = "onRequest"
 					)
 					// Target the message heading, not the page's embedded JS (which
-					// contains "<b>" in asset code).
-					var headings = ReMatchNoCase("<h1[^>]*>[\s\S]*?bad[\s\S]*?</h1>", body)
+					// contains "<b>" in asset code). Scanned with plain substring
+					// searches: ReMatchNoCase over the ~1MB page returns nothing on
+					// Adobe u27 (#4763).
+					var headings = new wheels.tests._assets.LargeTextScan().headingsContaining(body, "bad")
 					expect(ArrayLen(headings)).toBe(1)
 					expect(headings[1]).toInclude("<code")
 					expect(headings[1]).toInclude("&lt;b&gt;")

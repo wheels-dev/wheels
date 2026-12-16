@@ -616,7 +616,9 @@ component {
 			if ($engineAdapter().isBoxLang()) {
 				local.anchors = [];
 				local.tempText = arguments.text;
-				local.anchorMatches = ReMatchNoCase("<a\s[^>]*>.*?</a>", local.tempText);
+				// Plain scan, not ReMatchNoCase over the whole text: Adobe 2023 u27
+				// returns no regex match above ~64KB (#4763).
+				local.anchorMatches = $findAnchorTags(local.tempText);
 				for (local.i = 1; local.i <= ArrayLen(local.anchorMatches); local.i++) {
 					ArrayAppend(local.anchors, local.anchorMatches[local.i]);
 					local.tempText = Replace(local.tempText, local.anchorMatches[local.i], "___ANCHOR_PLACEHOLDER_" & local.i & "___", "one");
@@ -634,9 +636,9 @@ component {
 				}
 			} else {
 				if (arguments.relative) {
-					arguments.regex = "(?:(?:<a\s[^>]+)?(?:https?://|www\.|\/)[^\s\b]+)";
+					arguments.regex = "(?:(?:<a\s[^>]+)?(?:https?://|www\.|\/)[^\s]+)";
 				} else {
-					arguments.regex = "(?:(?:<a\s[^>]+)?(?:https?://|www\.)[^\s\b]+)";
+					arguments.regex = "(?:(?:<a\s[^>]+)?(?:https?://|www\.)[^\s]+)";
 				}
 				local.rv = $autoLinkLoop(text = local.rv, argumentCollection = arguments);
 			}
@@ -656,16 +658,19 @@ component {
 	 * Called from the autoLink function.
 	 */
 	public string function $autoLinkLoop(required string text, required string regex, string protocol = "") {
-		local.punctuationRegEx = "([^\w\/-]+)$";
 		local.startPosition = 1;
-		local.match = ReFindNoCase(arguments.regex, arguments.text, local.startPosition, true);
+		local.match = $findAutoLinkMatch(arguments.text, arguments.regex, local.startPosition);
 		while (local.match.pos[1] > 0) {
 			local.startPosition = local.match.pos[1] + local.match.len[1];
 			local.str = Mid(arguments.text, local.match.pos[1], local.match.len[1]);
 			if (Left(local.str, 2) != "<a") {
 				arguments.text = RemoveChars(arguments.text, local.match.pos[1], local.match.len[1]);
-				local.punctuation = ArrayToList(ReMatchNoCase(local.punctuationRegEx, local.str));
-				local.str = ReReplaceNoCase(local.str, local.punctuationRegEx, "", "all");
+				// Trailing punctuation after the URL, with plain character checks:
+				// ReMatchNoCase over the matched URL would hit the u27 regex cap on a
+				// very long match too (#4763).
+				local.trimmed = $autoLinkPunctuation(local.str);
+				local.punctuation = local.trimmed.punctuation;
+				local.str = local.trimmed.text;
 
 				// Make sure that links beginning with "www." have a protocol.
 				// Computed per match (not stored on `arguments`) so a www-form URL doesn't
@@ -691,9 +696,118 @@ component {
 			if (local.startPosition > Len(arguments.text)) {
 				break;
 			}
-			local.match = ReFindNoCase(arguments.regex, arguments.text, local.startPosition, true);
+			local.match = $findAutoLinkMatch(arguments.text, arguments.regex, local.startPosition);
 		}
 		return arguments.text;
+	}
+
+	/**
+	 * Internal. The next regex match for autoLink, found over bounded windows of
+	 * `text` rather than the whole document: Adobe CF 2023 u27 returns no match from
+	 * ReFind above ~64KB (#4763). Windows are 32KB, widened once to 60KB when a
+	 * match reaches the window end (a token crossing the boundary), both below the
+	 * cap; consecutive windows overlap so a token near a boundary is not missed.
+	 * Returns {pos: [absolutePosition], len: [length]} like ReFind's
+	 * returnSubExpressions output; pos[1] is 0 when there is no match.
+	 */
+	public struct function $findAutoLinkMatch(required string text, required string regex, required numeric startPosition) {
+		local.textLen = Len(arguments.text);
+		local.start = arguments.startPosition;
+		local.window = 32000;
+		local.maxWindow = 60000;
+		local.overlap = 1900;
+		while (local.start <= local.textLen) {
+			local.sliceLen = Min(local.window, local.textLen - local.start + 1);
+			local.slice = Mid(arguments.text, local.start, local.sliceLen);
+			local.match = ReFindNoCase(arguments.regex, local.slice, 1, true);
+			if (local.match.pos[1] > 0) {
+				// A match that touches the window end may continue past it: widen the
+				// window once to capture the rest of the token. A single token longer
+				// than ~60KB is pathological (not a real URL/email).
+				local.matchEnd = local.match.pos[1] + local.match.len[1] - 1;
+				if (
+					local.matchEnd >= local.sliceLen
+					&& local.start + local.sliceLen - 1 < local.textLen
+					&& local.sliceLen < local.maxWindow
+				) {
+					local.sliceLen = Min(local.maxWindow, local.textLen - local.start + 1);
+					local.slice = Mid(arguments.text, local.start, local.sliceLen);
+					local.match = ReFindNoCase(arguments.regex, local.slice, 1, true);
+				}
+				return {pos: [local.start + local.match.pos[1] - 1], len: [local.match.len[1]]};
+			}
+			if (local.start + local.sliceLen - 1 >= local.textLen) {
+				break;
+			}
+			local.start = local.start + local.sliceLen - local.overlap;
+		}
+		return {pos: [0], len: [0]};
+	}
+
+	/**
+	 * Internal. Existing `<a ...>...</a>` elements in `text`, found with plain
+	 * substring searches (no regex over the document). Mirrors
+	 * `ReMatchNoCase("<a\s[^>]*>.*?</a>", text)` for well-formed anchors.
+	 */
+	public array function $findAnchorTags(required string text) {
+		local.rv = [];
+		local.pos = 1;
+		while (local.pos <= Len(arguments.text)) {
+			local.open = FindNoCase("<a", arguments.text, local.pos);
+			if (!local.open) {
+				break;
+			}
+			// Require whitespace after `<a` (the old pattern was `<a\s`).
+			local.after = local.open + 2;
+			if (local.after <= Len(arguments.text)) {
+				local.code = Asc(Mid(arguments.text, local.after, 1));
+				if (local.code != 32 && local.code != 9 && local.code != 10 && local.code != 12 && local.code != 13) {
+					local.pos = local.open + 2;
+					continue;
+				}
+			} else {
+				break;
+			}
+			local.gt = Find(">", arguments.text, local.open);
+			if (!local.gt) {
+				break;
+			}
+			local.close = FindNoCase("</a>", arguments.text, local.gt + 1);
+			if (!local.close) {
+				break;
+			}
+			ArrayAppend(local.rv, Mid(arguments.text, local.open, local.close + 4 - local.open));
+			local.pos = local.close + 4;
+		}
+		return local.rv;
+	}
+
+	/**
+	 * Internal. Splits trailing punctuation off a matched URL: equivalent to
+	 * replacing `([^\w\/-]+)$` with "" and appending the removed suffix, computed
+	 * with character checks so no regex runs over the (possibly long) match.
+	 * `\w` here is ASCII letters, digits and underscore, as the Java default.
+	 */
+	public struct function $autoLinkPunctuation(required string str) {
+		local.i = Len(arguments.str);
+		while (local.i >= 1) {
+			local.ch = Mid(arguments.str, local.i, 1);
+			local.code = Asc(local.ch);
+			local.wordish = (local.code >= 48 && local.code <= 57)
+				|| (local.code >= 65 && local.code <= 90)
+				|| (local.code >= 97 && local.code <= 122)
+				|| local.ch == "_"
+				|| local.ch == "/"
+				|| local.ch == "-";
+			if (local.wordish) {
+				break;
+			}
+			local.i--;
+		}
+		return {
+			text = Left(arguments.str, local.i),
+			punctuation = Mid(arguments.str, local.i + 1, Len(arguments.str) - local.i)
+		};
 	}
 
 	/**

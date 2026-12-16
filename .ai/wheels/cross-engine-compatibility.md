@@ -563,6 +563,71 @@ disabled (compose override `healthcheck: {disable: true}`). Wait for the engine'
 `Server is up` log line, **not** an HTTP poll, then issue exactly one `GET /`. Structural
 guard: `vendor/wheels/tests/specs/events/SuperScopePrimerSpec.cfc`.
 
+### ReFind / ReMatch Return No Match Above ~64KB (Adobe CF 2023 2023.0.27+331060)
+
+Adobe CF 2023 **2023.0.27+331060** changed the regex entry points: `ReFind`,
+`ReMatch` and `ReMatchNoCase` return **no match** for inputs above roughly 64 KB
+(64,000 characters matches; 100,000 returns 0). This is a different change from
+u26/u14's replacement-backreference corruption and from the u27 `request`-token
+ambiguity (see `.ai/wheels/testing/adobe-engine-pins.md` and issue #4763), and it
+is silent: a scan simply finds nothing.
+
+**What was fixed for this (#4763 slice 2):**
+
+- `GuidesLinkSpec` and `onerrorSpec` no longer run a regex over a document. They
+  scan with plain `Find`/`FindNoCase` via `vendor/wheels/tests/_assets/LargeTextScan.cfc`
+  (`Module.cfc` is 634 KB; the rendered error page ~1 MB). `LargeTextScanSpec`
+  feeds >100 KB inputs to those scans and fails if either spec or the helper
+  regains a regex call.
+- `view/links.cfc` `autoLink` used `ReFind`/`ReMatchNoCase` over the whole text.
+  `$findAutoLinkMatch` now runs the same URL/email patterns over bounded windows
+  (32 KB, widened once to 60 KB when a match reaches the window end; windows
+  overlap by 1,900 chars so a token at a boundary is not missed). New-anchor
+  detection (`$findAnchorTags`) and trailing-punctuation trimming
+  (`$autoLinkPunctuation`) use plain substring/character loops. A single token
+  longer than ~60 KB is still outside the workaround (pathological; not a real
+  URL or email). As a side effect the URL patterns no longer contain `\b`
+  inside a character class (`[^\s\b]`), which Adobe u26 rejected as a malformed
+  regular expression.
+- Two anchored SQL checks now match a 200-character prefix instead of the whole
+  string: `databaseAdapters/Base.cfc` `$isAggregateFunction` and the calculated
+  property aggregate check in `model/sql.cfm`. Their patterns start with `^`, so
+  the prefix is equivalent.
+
+**Audit of framework `ReFind`/`ReMatch`/`ReMatchNoCase` sites (109 at this commit):**
+
+- *Arbitrary-length document/text input*: `view/links.cfc` `autoLink` (fixed above),
+  both test scans (fixed above). No other framework site runs these regexes over
+  user/document text of unbounded length.
+- *Bounded by the protocol or input shape* (recorded, not changed):
+  `global/request.cfm` request URL and `controller/redirection.cfc` URL (bounded
+  by the server's request-line/header limit, ~8 KB); `public/CliBridge.cfc` CLI
+  argument parsing (OS argument limits); SQL Server date parsers and
+  `$unwrapDateLiteral` (their `\d{1,9}`/strict patterns bound any match to a
+  short literal); `model/sql.cfm` `$matchOdbcDateLiteral` (60-character window);
+  `global/strings.cfm` `$inflect` (called on words/property names; a caller
+  passing a single >64 KB word would only lose the camelCase split);
+  `public/helpers.cfm` doc-tag helpers (function doc comments); route patterns,
+  identifiers, file paths, version strings, numeric/date validators and config
+  values in `Mapper.cfc`, `mapper/matching.cfc`, `Dispatch.cfc`, `Migrator.cfc`,
+  `migrator/Base.cfc`, `storage/drivers/LocalDisk.cfc`, `model/properties.cfm`,
+  `model/query/QueryBuilder.cfc`, `model/sql.cfm`, `model/miscellaneous.cfm`,
+  `model/nestedproperties.cfm`, `view/miscellaneous.cfc`, `view/formsobject.cfc`,
+  `events/*`, `Public.cfc`, `GuidesLink.cfc`, `JobTickEndpoint.cfc`, `Seeder.cfc`,
+  `public/mcp/McpServer.cfc`, `public/CliChallenge.cfc`, `global/routing.cfm`,
+  `global/util.cfm` date/numeric helpers, `databaseAdapters/Base.cfc` numeric
+  checks, `databaseAdapters/Oracle/OracleModel.cfc`,
+  `databaseAdapters/MySQL/MySQLModel.cfc`,
+  `databaseAdapters/MicrosoftSQLServer/MicrosoftSQLServerModel.cfc` value checks,
+  and `testcontext` path checks.
+- *Known limits left open* (large SQL, not user text): `model/sql.cfm` uses
+  `ReFind(RESQLWhere, ...)` on the WHERE clause (`$replaceWhereValuesWithPlaceholders`,
+  `$boundWhereValue`, `$whereClause`); a single WHERE clause over ~64 KB — for
+  example a >32 KB string literal, which the mask doubles into hex — would stop
+  matching on u27. `global/util.cfm` `$cleanInlist` is an unused legacy helper
+  with the same unbounded `ReFind` on a WHERE clause. Neither is exercised by
+  normal workloads; both are recorded here rather than rewritten in slice 2.
+
 ## Database-Specific Gotchas
 
 ### H2 Database (Lucee-Only Matrix Leg)

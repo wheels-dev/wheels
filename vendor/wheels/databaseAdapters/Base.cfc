@@ -454,8 +454,12 @@ component output=false extends="wheels.Global"{
 	 * Internal function.
 	 */
 	public boolean function $isAggregateFunction(required string sql) {
-		// Find "(FUNCTION(..." pattern inside the sql.
-		local.match = ReFind("^\([A-Z]+\(", arguments.sql, 0, true);
+		// Find "(FUNCTION(..." pattern inside the sql. The pattern is anchored at the
+		// start, so match a bounded prefix instead of the whole SQL: Adobe CF 2023 u27
+		// returns no regex match above ~64KB (#4763). Match positions are the same as
+		// in arguments.sql because the prefix starts at position 1.
+		local.sqlPrefix = Mid(arguments.sql, 1, 200);
+		local.match = ReFind("^\([A-Z]+\(", local.sqlPrefix, 0, true);
 
 		// Guard against invalid match.
 		if (ArrayLen(local.match.pos) == 0) {
