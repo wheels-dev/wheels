@@ -38,7 +38,11 @@ broken — that is how the CF-4234761 replacement-escape change reached users
    entry against the real registry version. A red *unknown* patch is labelled
    "not a known-bad patch; treat as Adobe-changed-or-Wheels-broke"; a patch in
    `adobe-patch-known-bad.json` reports `KNOWN-BAD (recheck <date>)` and stays
-   non-blocking.
+   non-blocking. This includes a readiness failure (the engine never serves
+   `/`): it is classified against the same list, so a listed patch stays
+   KNOWN-BAD rather than re-opening an issue every run (`#4764`), while an
+   unlisted readiness failure still fails loudly and the issue says the engine
+   never became ready.
 
 ## Refresh policy (do not let a pin age again)
 

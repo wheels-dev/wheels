@@ -1,0 +1,33 @@
+name: Adobe patch watch tests
+
+# Fixture tests for tools/ci/adobe_patch_watch_verdict.py, the classifier the
+# observational watch uses for readiness AND suite failures (#4764). The
+# observer itself needs Docker and real Adobe builds, so its decision logic is
+# pinned here against a canned known-bad list instead.
+
+on:
+  pull_request:
+    paths:
+      - 'tools/ci/adobe_patch_watch_verdict.py'
+      - 'tools/ci/test_adobe_patch_watch_verdict.py'
+      - '.github/workflows/adobe-patch-watch.yml'
+      - '.github/workflows/adobe-patch-watch-tests.yml'
+  push:
+    branches: [develop]
+    paths:
+      - 'tools/ci/adobe_patch_watch_verdict.py'
+      - 'tools/ci/test_adobe_patch_watch_verdict.py'
+      - '.github/workflows/adobe-patch-watch.yml'
+      - '.github/workflows/adobe-patch-watch-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  verdict-tests:
+    name: Adobe watch verdict fixtures
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Test the verdict classifier
+        run: python3 tools/ci/test_adobe_patch_watch_verdict.py
