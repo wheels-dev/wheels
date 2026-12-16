@@ -144,7 +144,7 @@ Model writes inside the spec behave as they do in your application. A `save()`, 
 The rollback only reaches what happens on the spec's own connection, inside its transaction. Keep the default, and clean up yourself, for a spec that depends on any of these:
 
 - **Requests made through `$testClient()`** and **threads the spec starts.** Each runs on a connection of its own. It cannot see the spec's uncommitted rows, and what it writes is committed.
-- **Code that commits explicitly.** A `transaction action="commit"` in the code under test commits the spec's transaction up to that point. A nested `transaction { ... }` block without an explicit commit joins the spec's transaction on Lucee; the other engines are not characterized yet.
+- **Code that commits explicitly, on Lucee and RustCFML.** There a `transaction action="commit"` in the code under test commits the spec's transaction up to that point, so the rows written before it stay. BoxLang and Adobe ColdFusion keep a nested block's commit inside the outer transaction, and those rows roll back with the spec. A nested `transaction { ... }` block that ends without an explicit commit joins the spec's transaction on every engine.
 - **Rows created in `beforeAll`.** It runs once, before any spec's transaction opens.
 - **Statements the database commits by itself.** DDL (`CREATE TABLE`, `ALTER TABLE`) ends the transaction on MySQL and Oracle.
 - **Suites declared with `asyncAll`.** Their specs run in threads; the runner reports them as errors rather than run them without isolation.
