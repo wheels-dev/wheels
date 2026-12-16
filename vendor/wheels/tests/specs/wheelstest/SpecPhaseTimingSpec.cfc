@@ -8,6 +8,17 @@
  */
 component extends="wheels.WheelsTest" {
 
+	/**
+	 * Both fixture runs happen here, before this bundle's own suite starts, and the specs read
+	 * the cached outcomes. The engine keeps the suite it is running in the `thread` scope, and
+	 * on RustCFML a bundle run from inside a spec shares that scope: every spec that followed
+	 * in the same suite was then recorded against the inner run and vanished from this one.
+	 */
+	function beforeAll() {
+		timingFixtureRun(false);
+		timingFixtureRun(true);
+	}
+
 	function run() {
 
 		g = application.wo;
