@@ -93,10 +93,12 @@ component extends="wheels.WheelsTest" {
 		}
 	}
 
-	// The first 15 bytes of a file as lower-case hex. A SQLite database starts with
-	// the text "SQLite format 3", which is 53514c69746520666f726d61742033.
-	function fileHeaderHex(required string path) {
-		return LCase(Left(BinaryEncode(FileReadBinary(arguments.path), "hex"), 30));
+	// The first 15 bytes of a file, Base64-encoded (15 bytes are exactly 20 characters).
+	// A SQLite database starts with the text "SQLite format 3", which is
+	// U1FMaXRlIGZvcm1hdCAz. ToBase64() rather than BinaryEncode(..., "hex"): on BoxLang
+	// the hex form of this check failed with "String cannot be cast to [B".
+	function fileHeaderBase64(required string path) {
+		return Left(ToBase64(FileReadBinary(arguments.path)), 20);
 	}
 
 	function run() {
@@ -267,11 +269,11 @@ component extends="wheels.WheelsTest" {
 					expect(created.path).toBe(targetPath);
 					expect(created.replaced).toBeFalse();
 					expect(FileExists(targetPath)).toBeTrue();
-					expect(fileHeaderHex(targetPath)).toBe("53514c69746520666f726d61742033");
+					expect(Compare(fileHeaderBase64(targetPath), "U1FMaXRlIGZvcm1hdCAz")).toBe(0);
 
 					var replaced = strategy.cloneDatabase(dataSource = variables.ds, templateName = parts.baseName, target = target);
 					expect(replaced.replaced).toBeTrue();
-					expect(fileHeaderHex(targetPath)).toBe("53514c69746520666f726d61742033");
+					expect(Compare(fileHeaderBase64(targetPath), "U1FMaXRlIGZvcm1hdCAz")).toBe(0);
 
 					FileWrite(targetPath & "-wal", CharsetDecode("x", "utf-8"));
 					expect(cloneErrorType(strategy, parts.baseName, target)).toBe("Wheels.TestDatabaseTemplateBusy");
