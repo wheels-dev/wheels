@@ -37,8 +37,14 @@ broken — that is how the CF-4234761 replacement-escape change reached users
    `-f engine=adobe2023 -f version=2023.0.26+331018` to recheck one known-bad
    entry against the real registry version. A red *unknown* patch is labelled
    "not a known-bad patch; treat as Adobe-changed-or-Wheels-broke"; a patch in
-   `adobe-patch-known-bad.json` reports `KNOWN-BAD (recheck <date>)` and stays
-   non-blocking.
+   `adobe-patch-known-bad.json` whose suite runs reports `KNOWN-BAD (recheck
+   <date>)` and stays non-blocking.
+   **Known limitation (readiness failures):** the observer checks `/` readiness
+   before it consults `adobe-patch-known-bad.json`. A listed known-bad patch
+   that never returns 200 on `/` therefore exits at readiness and still
+   opens/updates an issue (whose text says it is not known-bad), so such a
+   patch is **not** non-blocking until this is fixed — tracked in #4764.
+   (The 2026-12-15 u26/u14 rechecks failed this way.)
 
 ## Refresh policy (do not let a pin age again)
 
@@ -96,14 +102,14 @@ are not one bug:
 
 - **u26/u14 (masked-where)** — a Wheels-side workaround is feasible: replace the
   `ReReplace(..., "\1?\8", "all")` masking step in `sql.cfm` with an
-  engine-neutral character walk (same shape as the #4646 `\u` fix). Follow-up
-  fix row.
+  engine-neutral character walk (same shape as the #4646 `\u` fix). Tracked
+  in #4763.
 - **u27** — two separate Adobe changes need Wheels workarounds: avoid regex
   `ReFind`/`ReMatch` on inputs over ~64KB (use `FindNoCase` or slice first; the
   failing uses are in test code, `GuidesLinkSpec` and `onerrorSpec`), and stop
   relying on the ambiguous `request` token in `TenantResolver` (direct member
-  access instead of `IsDefined`/`StructKeyExists` for this scope). Follow-up fix
-  rows; the request-scope change is the one that affects applications.
+  access instead of `IsDefined`/`StructKeyExists` for this scope). Tracked in
+  #4763; the request-scope change is the one that affects applications.
 - **u15** — the CFML compiler does not terminate on valid code in
   `crudSpec.cfc`; that is Adobe's compiler, not a Wheels runtime path. A rewrite
   of the triggering construct may unblock the suite, but apps writing the same
