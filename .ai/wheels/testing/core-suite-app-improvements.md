@@ -41,7 +41,7 @@ QA extracted the **618** `*Spec.cfc` files at `0f15c223a` and **stripped CFML co
 Measured on Lucee 7.0.5.41 + SQLite with the #4759 phase keys; qa calls this the **non-browser clean run** because Playwright was not installed for the full run.
 
 - **Clean non-browser run:** **60.15 s wall**, `totalDuration` **58,499 ms**, **609 bundles**, 7,400 pass / 0 fail / 0 error / 152 skipped (browser paths excluded).
-- At the PR-level scope, core had **623 bundles** and **7,544 timed specs**: setup **2,493 ms (4.5%)**, body **52,003 ms (93.4%)**, teardown **1,169 ms (2.1%)**; phase sum 55,665 ms; residual **2,834 ms** is `beforeAll`/suite/reporting, not timed by #4759.
+- The clean non-browser run (609 bundles, 7,552 specs) had **7,544 timed specs**: setup **2,493 ms (4.5%)**, body **52,003 ms (93.4%)**, teardown **1,169 ms (2.1%)**; phase sum 55,665 ms; residual **2,834 ms** is `beforeAll`/suite/reporting, not timed by #4759.
 - Bundle distribution: median **10 ms**, p90 **129 ms**, p99 **1,085 ms**, max **15,390 ms**. **Top 10 bundles are 60.8%**, top 20 68.5%, top 50 80.6% of bundle time. Slowest: `global.SimpleLockRestartSpec` 15,390 ms, `model.whereLiteralMaskerSpec` 5,486 ms, `model.finderValueBindingSpec` 3,922 ms, `migrator.MigrationLockSpec` 3,418 ms.
 - **Full run including browser bundles:** **305.25 s wall**, `totalDuration` **302,732 ms**, 623 bundles, 7,454 pass / 1 fail / 32 error / 153 skipped (Playwright missing). The **top 3 browser bundles are 80%** of the full run and top 10 are 91%; the full-run phase sum was 177,562 ms with ~125 s unmeasured due to browser/timeout/global waits. **Do not treat 305 s as clean core compute**; a clean browser-inclusive timing was not measured.
 
