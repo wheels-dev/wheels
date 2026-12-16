@@ -187,6 +187,10 @@ jobs:
             FAIL=$(echo "$RESULT" | awk '{print $2}')
             ERROR=$(echo "$RESULT" | awk '{print $3}')
             WHERE=$(echo "$RESULT" | cut -d' ' -f4-)
+            # One line only: WHERE is the runner's location.template, and it is
+            # written to GITHUB_OUTPUT and printed in annotations. Newlines would
+            # break the output format and split a GitHub workflow command.
+            WHERE=$(printf '%s' "$WHERE" | tr '\r\n' '  ')
             echo "Result: pass=${PASS} fail=${FAIL} error=${ERROR} where=${WHERE}"
             echo "| Suite | pass=${PASS}, fail=${FAIL}, error=${ERROR} |" >> "$GITHUB_STEP_SUMMARY"
             # A 500 error envelope has no totals at all (pass=0 fail=0 error=0),
@@ -219,14 +223,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          # Step outputs go through env:, never through ${{ }} inside the run
+          # script: failure_detail embeds the runner's location.template, and
+          # interpolating that into a shell command is the classic Actions
+          # injection pattern (see refresh-visual-baselines.yml).
+          FAILURE_DETAIL: ${{ steps.suite.outputs.failure_detail }}
+          KNOWN_STATE: ${{ steps.suite.outputs.known_bad_state }}
+          BUILD: ${{ steps.suite.outputs.build }}
         run: |
           set -euo pipefail
           LABEL="adobe-patch-watch"
           gh label create "$LABEL" --color B60205 \
             --description "Adobe current-patch watch needs attention" --force >/dev/null
           TITLE="Adobe patch watch: ${ENGINE} ${VERSION} failing"
-          FAILURE_DETAIL="${{ steps.suite.outputs.failure_detail }}"
-          KNOWN_STATE="${{ steps.suite.outputs.known_bad_state }}"
+          FAILURE_DETAIL="${FAILURE_DETAIL:-}"
+          KNOWN_STATE="${KNOWN_STATE:-}"
+          BUILD="${BUILD:-unknown}"
           if [ -z "$FAILURE_DETAIL" ]; then
             FAILURE_DETAIL="the observation failed before it could probe the engine or run the suite"
           fi
@@ -241,7 +253,7 @@ jobs:
               KNOWN_NOTE="This failure was not suppressed by a current known-bad entry (the patch is not listed, the entry expired, or the observation failed before classification)."
               ;;
           esac
-          BODY="The Adobe current-patch observation failed on \`${ENGINE}\` \`${VERSION}\` (build \`${{ steps.suite.outputs.build }}\`): ${FAILURE_DETAIL}.
+          BODY="The Adobe current-patch observation failed on \`${ENGINE}\` \`${VERSION}\` (build \`${BUILD}\`): ${FAILURE_DETAIL}.
 
           Run: ${RUN_URL}
 
