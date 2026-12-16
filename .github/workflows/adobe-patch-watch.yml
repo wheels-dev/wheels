@@ -34,6 +34,7 @@ on:
       - .github/workflows/adobe-patch-watch.yml
       - tools/docker/adobe-patch-known-bad.json
       - tools/ci/adobe_patch_watch_verdict.py
+      - tools/ci/adobe_patch_watch_result.py
   workflow_dispatch:
     inputs:
       engine:
@@ -149,6 +150,9 @@ jobs:
             BUILD=$(docker exec "$CONTAINER" box server info --json 2>/dev/null \
               | python3 -c 'import json,sys; print(json.load(sys.stdin).get("engineVersion","unknown"))' 2>/dev/null || echo unknown)
           fi
+          # The build string comes from the container's JSON too: keep it to one
+          # line before it is written to GITHUB_OUTPUT and the summary.
+          BUILD=$(printf '%s' "$BUILD" | tr '\r\n' '  ')
           echo "build=${BUILD}" >> "$GITHUB_OUTPUT"
           {
             echo "### Adobe current-patch watch: ${ENGINE}"
@@ -173,20 +177,18 @@ jobs:
             HTTP_CODE=$(curl -s --max-time 900 -o /tmp/result.json -w '%{http_code}' "http://localhost:${PORT}/wheels/core/tests?db=sqlite&format=json" || true)
             echo "Engine build: ${BUILD}"
             echo "Suite HTTP status: ${HTTP_CODE}"
-            RESULT=$(python3 - <<'PY'
-          import json
-          try:
-              d = json.load(open("/tmp/result.json"))
-          except Exception:
-              print("UNPARSEABLE")
-              raise SystemExit(0)
-          print(f"{d.get('totalPass', 0)} {d.get('totalFail', 0)} {d.get('totalError', 0)} {d.get('location', {}).get('template', '')}")
-          PY
-            )
+            # One-line, integer-validated parse: WHERE is location.template from
+            # checked-out code on PR-triggered runs, and everything below is
+            # written to GITHUB_OUTPUT/failure_detail/annotations (#4767).
+            RESULT=$(python3 tools/ci/adobe_patch_watch_result.py /tmp/result.json)
             PASS=$(echo "$RESULT" | awk '{print $1}')
             FAIL=$(echo "$RESULT" | awk '{print $2}')
             ERROR=$(echo "$RESULT" | awk '{print $3}')
             WHERE=$(echo "$RESULT" | cut -d' ' -f4-)
+            # One line only: WHERE is the runner's location.template, and it is
+            # written to GITHUB_OUTPUT and printed in annotations. Newlines would
+            # break the output format and split a GitHub workflow command.
+            WHERE=$(printf '%s' "$WHERE" | tr '\r\n' '  ')
             echo "Result: pass=${PASS} fail=${FAIL} error=${ERROR} where=${WHERE}"
             echo "| Suite | pass=${PASS}, fail=${FAIL}, error=${ERROR} |" >> "$GITHUB_STEP_SUMMARY"
             # A 500 error envelope has no totals at all (pass=0 fail=0 error=0),
@@ -219,14 +221,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          # Step outputs go through env:, never through ${{ }} inside the run
+          # script: failure_detail embeds the runner's location.template, and
+          # interpolating that into a shell command is the classic Actions
+          # injection pattern (see refresh-visual-baselines.yml).
+          FAILURE_DETAIL: ${{ steps.suite.outputs.failure_detail }}
+          KNOWN_STATE: ${{ steps.suite.outputs.known_bad_state }}
+          BUILD: ${{ steps.suite.outputs.build }}
         run: |
           set -euo pipefail
           LABEL="adobe-patch-watch"
           gh label create "$LABEL" --color B60205 \
             --description "Adobe current-patch watch needs attention" --force >/dev/null
           TITLE="Adobe patch watch: ${ENGINE} ${VERSION} failing"
-          FAILURE_DETAIL="${{ steps.suite.outputs.failure_detail }}"
-          KNOWN_STATE="${{ steps.suite.outputs.known_bad_state }}"
+          FAILURE_DETAIL="${FAILURE_DETAIL:-}"
+          KNOWN_STATE="${KNOWN_STATE:-}"
+          BUILD="${BUILD:-unknown}"
           if [ -z "$FAILURE_DETAIL" ]; then
             FAILURE_DETAIL="the observation failed before it could probe the engine or run the suite"
           fi
@@ -241,7 +251,7 @@ jobs:
               KNOWN_NOTE="This failure was not suppressed by a current known-bad entry (the patch is not listed, the entry expired, or the observation failed before classification)."
               ;;
           esac
-          BODY="The Adobe current-patch observation failed on \`${ENGINE}\` \`${VERSION}\` (build \`${{ steps.suite.outputs.build }}\`): ${FAILURE_DETAIL}.
+          BODY="The Adobe current-patch observation failed on \`${ENGINE}\` \`${VERSION}\` (build \`${BUILD}\`): ${FAILURE_DETAIL}.
 
           Run: ${RUN_URL}
 

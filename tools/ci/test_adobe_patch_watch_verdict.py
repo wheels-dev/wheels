@@ -119,6 +119,47 @@ def main():
     expect("suite+unknown exits 1", code == 1, text)
     expect("suite+unknown error names suite", "suite failed (pass=0 fail=1 error=0 where=; HTTP 200) on the current patch — not listed known-bad" in text, text)
 
+    # 6b. A newline in failure_detail (WHERE = location.template) cannot split
+    #     a GitHub workflow command or the verdict onto a forged annotation line.
+    code, text, summary, out = run_case(
+        "readiness",
+        "engine never became ready (last HTTP 500)\n::error::injected",
+        "2023.0.99+999999",
+    )
+    lines = text.splitlines()
+    expect("newline detail exits 1", code == 1, text)
+    expect(
+        "newline detail is one error line",
+        len([l for l in lines if l.startswith("::error::")]) == 1,
+        text,
+    )
+    expect(
+        "newline detail cannot forge an annotation line",
+        not any(l.startswith("::error::injected") for l in lines),
+        text,
+    )
+    expect(
+        "newline detail is flattened onto the error line",
+        "engine never became ready (last HTTP 500) ::error::injected" in text,
+        text,
+    )
+
+    # 6c. Same on the known-bad warning path: exactly two single-line outputs,
+    #     no markdown row split by a newline in the detail.
+    code, text, summary, out = run_case(
+        "readiness",
+        "engine never became ready (last HTTP 500)\r\nsecond line",
+        "2023.0.26+331018",
+    )
+    expect("newline known-bad exits 0", code == 0, text)
+    expect(
+        "newline known-bad warning is one line",
+        len([l for l in text.splitlines() if l.startswith("::warning::")]) == 1
+        and len(text.splitlines()) == 2,
+        text,
+    )
+    expect("newline known-bad summary has no split reason row", "second line" not in summary, summary)
+
     # 7. Green suite with a stale known-bad entry warns, stays green.
     code, text, summary, out = run_case("", "", "2023.0.26+331018")
     expect("green+known-bad exits 0", code == 0, text)
@@ -128,6 +169,43 @@ def main():
     code, text, summary, out = run_case("", "", "2023.0.99+999999")
     expect("green+unknown exits 0", code == 0, text)
     expect("green+unknown summary", "green on the current patch" in summary, summary)
+
+    # 9. The issue step never interpolates step outputs into its run shell.
+    import re
+    wf = os.path.join(HERE, "..", "..", ".github", "workflows", "adobe-patch-watch.yml")
+    wf_text = open(wf).read()
+    m = re.search(
+        r"- name: Surface the failure as an issue(.*?)(?:\n      - name:|\Z)",
+        wf_text,
+        re.S,
+    )
+    expect("issue step exists in workflow", m is not None)
+    block = m.group(1)
+    env_block, _, run_block = block.partition("run: |")
+    expect("issue step has a run block", run_block.strip() != "", block[:200])
+    expect("issue step run shell has no ${{ }} interpolation", "${{" not in run_block, run_block[:400])
+    expect(
+        "failure_detail is passed through env",
+        "FAILURE_DETAIL: ${{ steps.suite.outputs.failure_detail }}" in env_block,
+        env_block,
+    )
+    expect(
+        "known_bad_state is passed through env",
+        "KNOWN_STATE: ${{ steps.suite.outputs.known_bad_state }}" in env_block,
+        env_block,
+    )
+    expect("build is passed through env", "BUILD: ${{ steps.suite.outputs.build }}" in env_block, env_block)
+    expect("probe sanitizes WHERE to one line", "tr '\\r\\n' '  '" in wf_text, "WHERE sanitization missing")
+    expect(
+        "probe parses the result through the tested result parser",
+        "tools/ci/adobe_patch_watch_result.py /tmp/result.json" in wf_text,
+        "result parser call missing",
+    )
+    expect(
+        "probe sanitizes the build string to one line",
+        "BUILD=$(printf '%s' \"$BUILD\" | tr '\\r\\n' '  ')" in wf_text,
+        "build sanitization missing",
+    )
 
     print("All adobe-patch-watch verdict fixtures passed.")
 

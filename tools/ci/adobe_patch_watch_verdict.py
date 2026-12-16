@@ -18,6 +18,13 @@ import json
 import sys
 
 
+def one_line(value):
+    """Collapse newlines/control whitespace so a value cannot split a GitHub
+    workflow command (::warning::/::error::) or a summary row. WHERE comes from
+    the runner's location.template, i.e. checked-out code on PR-triggered runs."""
+    return " ".join(str(value).split())
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--engine", required=True)
@@ -49,6 +56,13 @@ def main():
             today = datetime.date.fromisoformat(args.today) if args.today else datetime.date.today()
             state = "expired" if today > due else "ok"
 
+    engine = one_line(args.engine)
+    version = one_line(args.version)
+    build = one_line(args.build)
+    detail = one_line(args.failure_detail)
+    reason = one_line(reason)
+    recheck = one_line(recheck)
+
     if args.github_output:
         with open(args.github_output, "a") as fh:
             fh.write("known_bad_state=%s\n" % state)
@@ -68,7 +82,7 @@ def main():
                 print(
                     "::error::known-bad entry for %s %s is %s (recheck %s); "
                     "it no longer suppresses this failure"
-                    % (args.engine, args.version, state, recheck or "missing")
+                    % (engine, version, state, recheck or "missing")
                 )
                 summary(
                     "| Verdict | :x: KNOWN-BAD EXPIRED (%s, recheck %s) — suppression removed (%s) |"
@@ -79,7 +93,7 @@ def main():
             print("KNOWN-BAD (recheck %s): %s" % (recheck, reason))
             print(
                 "::warning::%s %s: %s but this patch is listed known-bad (recheck %s): %s"
-                % (args.engine, args.build, args.failure_detail, recheck, reason)
+                % (engine, build, detail, recheck, reason)
             )
             summary(
                 "| Verdict | :warning: KNOWN-BAD (recheck %s; %s failure) |"
@@ -89,7 +103,7 @@ def main():
             return 0
         print(
             "::error::%s %s: %s on the current patch — not listed known-bad"
-            % (args.engine, args.build, args.failure_detail)
+            % (engine, build, detail)
         )
         summary(
             "| Verdict | :x: FAILED (%s) — not a known-bad patch; treat as "
@@ -100,7 +114,7 @@ def main():
     if entry:
         print(
             "::warning::%s %s is listed known-bad (recheck %s) but the suite is green; "
-            "remove the stale entry" % (args.engine, args.version, recheck)
+            "remove the stale entry" % (engine, version, recheck)
         )
         summary(
             "| Verdict | :white_check_mark: green, but the known-bad entry is stale — remove it |"
