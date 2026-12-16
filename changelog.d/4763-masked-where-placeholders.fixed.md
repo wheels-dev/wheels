@@ -1,0 +1,1 @@
+- Masked `WHERE` values are replaced with `?` by an engine-neutral capture-preserving helper instead of a `ReReplace` replacement, avoiding the Adobe CF 2023 u26 / 2025 u14 backreference corruption that threw `Wheels.UnbindableWhereValue` (#4763)

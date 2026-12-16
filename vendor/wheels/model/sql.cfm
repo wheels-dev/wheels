@@ -1002,6 +1002,55 @@
 	}
 
 	/**
+	 * Replace each masked WHERE value with a `?` placeholder, keeping the operator and the
+	 * trailing boundary, without a ReReplace replacement string. Equivalent to the old
+	 * ReReplace(where, RESQLWhere, "\1?\8", "all"), rebuilt from ReFind's capture positions
+	 * (group 1 = operator, group 8 = trailing boundary; full match is index 1, so the
+	 * group-1/group-8 captures are pos[2]/len[2] and pos[9]/len[9]).
+	 *
+	 * Adobe CF 2023 u26 and 2025 u14 corrupt replacement backreferences ("\1?\8" comes
+	 * back as `username1?8`), exactly the class #4646 removed from the adapter casing. Do
+	 * not put a replacement string back here and do not use Java StringBuilder (RustCFML
+	 * has no JVM): output is accumulated in a CFML array and joined once.
+	 */
+	public string function $replaceWhereValuesWithPlaceholders(required string where) {
+		local.where = arguments.where;
+		local.out = [];
+		local.last = 1;
+		local.searchStart = 1;
+		while (local.searchStart <= Len(local.where)) {
+			local.match = ReFind(
+				variables.wheels.class.RESQLWhere,
+				local.where,
+				local.searchStart,
+				true
+			);
+			if (!local.match.pos[1]) {
+				break;
+			}
+			if (local.match.pos[1] > local.last) {
+				ArrayAppend(local.out, Mid(local.where, local.last, local.match.pos[1] - local.last));
+			}
+			// Group 1: the operator (its leading whitespace is part of the capture for
+			// LIKE / IN / IS NOT and outside it for =, <>, <, ...; the old replacement
+			// dropped any whitespace before the operator and kept this capture as-is).
+			ArrayAppend(local.out, Mid(local.where, local.match.pos[2], local.match.len[2]));
+			ArrayAppend(local.out, "?");
+			// Group 8: the trailing boundary (whitespace before AND/OR/ESCAPE, a closing
+			// parenthesis, or the end of the string).
+			if (local.match.len[9] > 0) {
+				ArrayAppend(local.out, Mid(local.where, local.match.pos[9], local.match.len[9]));
+			}
+			local.last = local.match.pos[1] + local.match.len[1];
+			local.searchStart = local.last;
+		}
+		if (local.last <= Len(local.where)) {
+			ArrayAppend(local.out, Mid(local.where, local.last, Len(local.where) - local.last + 1));
+		}
+		return ArrayToList(local.out, "");
+	}
+
+	/**
 	 * Fast path for $maskWhereLiterals: a forward single pass over `chars`, a one-indexed
 	 * array of the input's characters that the caller has verified rejoins to the input.
 	 * Output and each literal value accumulate in CFML arrays (ArrayAppend O(1) on every
@@ -1436,7 +1485,7 @@
 			// identifier characters, so `ORDER_AND_ITEMS.id` / `X$OR_Y.id` must not be cut in two
 			// (#3675). Literals are masked at this point, so none of their text can split.
 			local.where = ReReplaceNoCase(
-				ReReplace(arguments.where, variables.wheels.class.RESQLWhere, "\1?\8", "all"),
+				$replaceWhereValuesWithPlaceholders(arguments.where),
 				"([^a-zA-Z0-9_$])(AND|OR)([^a-zA-Z0-9_$])",
 				"\1#Chr(7)#\2\3",
 				"all"
