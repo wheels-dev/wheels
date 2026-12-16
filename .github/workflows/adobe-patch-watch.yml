@@ -34,6 +34,7 @@ on:
       - .github/workflows/adobe-patch-watch.yml
       - tools/docker/adobe-patch-known-bad.json
       - tools/ci/adobe_patch_watch_verdict.py
+      - tools/ci/adobe_patch_watch_result.py
   workflow_dispatch:
     inputs:
       engine:
@@ -149,6 +150,9 @@ jobs:
             BUILD=$(docker exec "$CONTAINER" box server info --json 2>/dev/null \
               | python3 -c 'import json,sys; print(json.load(sys.stdin).get("engineVersion","unknown"))' 2>/dev/null || echo unknown)
           fi
+          # The build string comes from the container's JSON too: keep it to one
+          # line before it is written to GITHUB_OUTPUT and the summary.
+          BUILD=$(printf '%s' "$BUILD" | tr '\r\n' '  ')
           echo "build=${BUILD}" >> "$GITHUB_OUTPUT"
           {
             echo "### Adobe current-patch watch: ${ENGINE}"
@@ -173,16 +177,10 @@ jobs:
             HTTP_CODE=$(curl -s --max-time 900 -o /tmp/result.json -w '%{http_code}' "http://localhost:${PORT}/wheels/core/tests?db=sqlite&format=json" || true)
             echo "Engine build: ${BUILD}"
             echo "Suite HTTP status: ${HTTP_CODE}"
-            RESULT=$(python3 - <<'PY'
-          import json
-          try:
-              d = json.load(open("/tmp/result.json"))
-          except Exception:
-              print("UNPARSEABLE")
-              raise SystemExit(0)
-          print(f"{d.get('totalPass', 0)} {d.get('totalFail', 0)} {d.get('totalError', 0)} {d.get('location', {}).get('template', '')}")
-          PY
-            )
+            # One-line, integer-validated parse: WHERE is location.template from
+            # checked-out code on PR-triggered runs, and everything below is
+            # written to GITHUB_OUTPUT/failure_detail/annotations (#4767).
+            RESULT=$(python3 tools/ci/adobe_patch_watch_result.py /tmp/result.json)
             PASS=$(echo "$RESULT" | awk '{print $1}')
             FAIL=$(echo "$RESULT" | awk '{print $2}')
             ERROR=$(echo "$RESULT" | awk '{print $3}')

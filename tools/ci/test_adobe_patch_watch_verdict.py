@@ -196,6 +196,16 @@ def main():
     )
     expect("build is passed through env", "BUILD: ${{ steps.suite.outputs.build }}" in env_block, env_block)
     expect("probe sanitizes WHERE to one line", "tr '\\r\\n' '  '" in wf_text, "WHERE sanitization missing")
+    expect(
+        "probe parses the result through the tested result parser",
+        "tools/ci/adobe_patch_watch_result.py /tmp/result.json" in wf_text,
+        "result parser call missing",
+    )
+    expect(
+        "probe sanitizes the build string to one line",
+        "BUILD=$(printf '%s' \"$BUILD\" | tr '\\r\\n' '  ')" in wf_text,
+        "build sanitization missing",
+    )
 
     print("All adobe-patch-watch verdict fixtures passed.")
 

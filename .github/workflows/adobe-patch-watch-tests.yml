@@ -10,6 +10,8 @@ on:
     paths:
       - 'tools/ci/adobe_patch_watch_verdict.py'
       - 'tools/ci/test_adobe_patch_watch_verdict.py'
+      - 'tools/ci/adobe_patch_watch_result.py'
+      - 'tools/ci/test_adobe_patch_watch_result.py'
       - '.github/workflows/adobe-patch-watch.yml'
       - '.github/workflows/adobe-patch-watch-tests.yml'
   push:
@@ -17,6 +19,8 @@ on:
     paths:
       - 'tools/ci/adobe_patch_watch_verdict.py'
       - 'tools/ci/test_adobe_patch_watch_verdict.py'
+      - 'tools/ci/adobe_patch_watch_result.py'
+      - 'tools/ci/test_adobe_patch_watch_result.py'
       - '.github/workflows/adobe-patch-watch.yml'
       - '.github/workflows/adobe-patch-watch-tests.yml'
 
@@ -29,5 +33,7 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v6
+      - name: Test the result parser
+        run: python3 tools/ci/test_adobe_patch_watch_result.py
       - name: Test the verdict classifier
         run: python3 tools/ci/test_adobe_patch_watch_verdict.py
