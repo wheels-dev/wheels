@@ -37,14 +37,16 @@ component extends="cli.lucli.Module" {
 	 * path and return everything it printed. Lets specs assert the observable
 	 * effect of `--verbose` (per-spec tree) and `--ci` (GitHub Actions
 	 * annotations) without standing up a live test server (issue #3113).
+	 * `slowest` is the `--slowest=N` count (0 leaves the slowest-spec list out).
 	 */
 	public string function renderResults(
 		required any result,
 		boolean verboseOutput = false,
-		boolean ciMode = false
+		boolean ciMode = false,
+		numeric slowest = 0
 	) {
 		variables.capturedLines = [];
-		displayTestResults(arguments.result, arguments.verboseOutput, "", arguments.ciMode);
+		displayTestResults(arguments.result, arguments.verboseOutput, "", arguments.ciMode, false, false, arguments.slowest);
 		return capturedOutput();
 	}
 

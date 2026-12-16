@@ -18,7 +18,7 @@ component extends="wheels.wheelstest.system.BaseSpec" {
 			it("lists every option the test command declares", () => {
 				var help = mod.showHelp("test");
 				expect(help).toInclude("Options:");
-				for (var label in ["--filter=<value>", "--directory=<value>", "--reporter=<value>", "--db=<value>", "--base-path=<value>", "--timeout=<value>", "--verbose", "--ci", "--core", "--[no-]test-db"]) {
+				for (var label in ["--filter=<value>", "--directory=<value>", "--reporter=<value>", "--db=<value>", "--base-path=<value>", "--timeout=<value>", "--slowest=<value>", "--sql-counts", "--verbose", "--ci", "--core", "--[no-]test-db"]) {
 					expect(help).toInclude(label);
 				}
 				expect(help).toInclude("[simple, json, tap]");

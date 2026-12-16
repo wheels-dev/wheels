@@ -154,3 +154,15 @@ wheels test --failed-first            # the whole scope, last time's failures fi
 ```
 
 `--failed` never falls back to the full suite: with no recorded run it exits non-zero, and with no recorded failure it prints a notice and runs nothing. Run the whole suite once (`wheels test`) before relying on it, and again before you call the work done. `tests/.wheelstest/` is local state; don't commit it.
+
+## Finding slow specs (4.2+)
+
+`wheels test --slowest=20` lists the 20 slowest specs after the summary, each with the milliseconds spent in setup (all its `beforeEach` closures), body, and teardown (all its `afterEach` closures), then how the time splits across the whole run. The numbers come from the runner's JSON (`wheels test --reporter=json`, or `/wheels/app/tests?format=json`), where each spec of a `wheels.WheelsTest` bundle has `setupMs`, `bodyMs` and `teardownMs` next to `totalDuration`. A spec that never started (`xit`) has none of them.
+
+Add `--sql-counts` (or `&sqlCounts=true` on the runner URL) to also get `sqlCount`, `setupSqlCount`, `bodySqlCount` and `teardownSqlCount` per spec. They count what `recordQueries()` counts, so the same statements are left out (see "Counting the queries a call sends" above), and there is a count but no SQL time.
+
+```bash
+wheels test --slowest=20 --sql-counts
+```
+
+A large `setupMs` across many specs points at a `beforeEach` that rebuilds data; build it once in `beforeAll` or `tests/populate.cfm` instead.

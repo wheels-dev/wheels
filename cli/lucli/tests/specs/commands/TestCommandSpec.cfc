@@ -567,6 +567,93 @@ component extends="wheels.wheelstest.system.BaseSpec" {
 
 		});
 
+		// `wheels test --slowest=N` lists the slowest specs after the summary,
+		// from the phase keys (setupMs / bodyMs / teardownMs) and, with
+		// --sql-counts, the SQL counts the runner's JSON carries for each spec.
+		describe("--slowest spec list ($collectSpecTimings / $slowestSpecLines)", () => {
+
+			it("collects every spec that ran, slowest first, named by bundle and suites", () => {
+				var timings = mod.$collectSpecTimings($timedResult());
+				expect(arrayLen(timings.specs)).toBe(4);
+				expect(timings.specs[1].name).toBe("tests.specs.models.UserSpec > User > validates");
+				expect(timings.specs[2].name).toBe("tests.specs.LegacySpec > Legacy > has no phase keys");
+				expect(timings.specs[3].name).toBe("tests.specs.models.UserSpec > User > callbacks > runs beforeSave");
+				expect(timings.specs[4].name).toBe("tests.specs.models.UserSpec > User > saves");
+				expect(timings.specs[1].total).toBe(400);
+				expect(timings.specs[1].setup).toBe(300);
+				expect(timings.specs[1].body).toBe(60);
+				expect(timings.specs[1].teardown).toBe(40);
+				expect(timings.specs[1].sql).toBe(21);
+				expect(timings.specs[2].timed).toBeFalse();
+				expect(timings.specs[2].counted).toBeFalse();
+			});
+
+			it("sums the phases and the SQL counts over the specs that have them", () => {
+				var timings = mod.$collectSpecTimings($timedResult());
+				expect(timings.timed).toBe(3);
+				expect(timings.setup).toBe(480);
+				expect(timings.body).toBe(190);
+				expect(timings.teardown).toBe(100);
+				expect(timings.counted).toBe(3);
+				expect(timings.sql).toBe(35);
+				expect(timings.setupSql).toBe(24);
+				expect(timings.bodySql).toBe(7);
+				expect(timings.teardownSql).toBe(4);
+			});
+
+			it("prints the N slowest specs with their setup, body, teardown and SQL columns", () => {
+				var lines = mod.$slowestSpecLines(result = $timedResult(), limit = 2);
+				expect(arrayLen(lines)).toBe(7);
+				expect(lines[1]).toBe("");
+				expect(lines[2]).toBe("Slowest 2 of 4 specs (ms):");
+				expect(reFind("^\s*total\s+setup\s+body\s+teardown\s+sql\s+spec$", lines[3])).toBe(1);
+				expect(reFind("^\s*400\s+300\s+60\s+40\s+21\s+tests\.specs\.models\.UserSpec > User > validates$", lines[4])).toBe(1);
+				// A spec without the phase keys shows its total and a dash per column.
+				expect(reFind("^\s*300\s+-\s+-\s+-\s+-\s+tests\.specs\.LegacySpec > Legacy > has no phase keys$", lines[5])).toBe(1);
+			});
+
+			it("ends with how the time and the SQL statements split across the phases", () => {
+				var lines = mod.$slowestSpecLines(result = $timedResult(), limit = 2);
+				expect(lines[6]).toInclude("across 3 timed specs");
+				expect(lines[6]).toInclude("setup 480 ms (62%)");
+				expect(lines[6]).toInclude("body 190 ms (25%)");
+				expect(lines[6]).toInclude("teardown 100 ms (13%)");
+				expect(lines[7]).toInclude("across 3 counted specs: 35 ");
+				expect(lines[7]).toInclude("(setup 24, body 7, teardown 4)");
+			});
+
+			it("lists every spec when N is larger than the run", () => {
+				var lines = mod.$slowestSpecLines(result = $timedResult(), limit = 50);
+				expect(lines[2]).toBe("Slowest 4 of 4 specs (ms):");
+				expect(arrayLen(lines)).toBe(9);
+			});
+
+			it("says so when the result has no phase keys, and drops the SQL column", () => {
+				var lines = mod.$slowestSpecLines(result = $passingResult(), limit = 5);
+				expect(lines[2]).toBe("Slowest 1 of 1 specs (ms):");
+				expect(lines[3]).notToInclude("sql");
+				expect(lines[4]).toInclude("tests.specs.FooSpec > Foo feature > passes a thing");
+				expect(lines[5]).toInclude("No setup / body / teardown split");
+				expect(arrayLen(lines)).toBe(5);
+			});
+
+			it("prints nothing for a result that is not a struct, has no specs, or for N below 1", () => {
+				expect(arrayLen(mod.$slowestSpecLines(result = "not a result", limit = 5))).toBe(0);
+				expect(arrayLen(mod.$slowestSpecLines(result = {totalPass: 0, bundleStats: []}, limit = 5))).toBe(0);
+				expect(arrayLen(mod.$slowestSpecLines(result = $timedResult(), limit = 0))).toBe(0);
+			});
+
+			it("prints the list after the summary line, and only when asked", () => {
+				var cap = new cli.lucli.tests._fixtures.commands.ModuleOutputCapture(cwd = variables.tempRoot);
+				var printed = cap.renderResults($timedResult(), false, false, 2);
+				expect(printed).toInclude("4 passed");
+				expect(printed).toInclude("Slowest 2 of 4 specs (ms):");
+				expect(Find("4 passed", printed)).toBeLT(Find("Slowest 2 of 4 specs", printed));
+				expect(cap.renderResults($timedResult(), false, false)).notToInclude("Slowest");
+			});
+
+		});
+
 		// The LuCLI picocli root defines -v/--verbose as GLOBAL options and
 		// consumes them wherever they sit on the command line, so the token
 		// never reaches parseTestArgs() ("wheels test --verbose" forwards only
@@ -605,6 +692,55 @@ component extends="wheels.wheelstest.system.BaseSpec" {
 					name: "Foo feature",
 					status: "Passed",
 					specStats: [{ name: "passes a thing", status: "Passed" }],
+					suiteStats: []
+				}]
+			}]
+		};
+	}
+
+	/**
+	 * A passing result whose specs carry the phase keys and SQL counts a
+	 * wheels.WheelsTest bundle reports (one nested suite), plus a bundle without
+	 * them and a spec that was skipped before it started.
+	 */
+	private struct function $timedResult() {
+		return {
+			totalPass: 4, totalFail: 0, totalError: 0, totalSkipped: 1, totalDuration: 1070,
+			bundleStats: [{
+				name: "tests.specs.models.UserSpec",
+				suiteStats: [{
+					name: "User",
+					status: "Passed",
+					specStats: [
+						{
+							name: "saves", status: "Passed", totalDuration: 120,
+							setupMs: 80, bodyMs: 30, teardownMs: 10,
+							sqlCount: 9, setupSqlCount: 6, bodySqlCount: 2, teardownSqlCount: 1
+						},
+						{
+							name: "validates", status: "Passed", totalDuration: 400,
+							setupMs: 300, bodyMs: 60, teardownMs: 40,
+							sqlCount: 21, setupSqlCount: 15, bodySqlCount: 4, teardownSqlCount: 2
+						},
+						{ name: "is pending", status: "Skipped", totalDuration: 0 }
+					],
+					suiteStats: [{
+						name: "callbacks",
+						status: "Passed",
+						specStats: [{
+							name: "runs beforeSave", status: "Passed", totalDuration: 250,
+							setupMs: 100, bodyMs: 100, teardownMs: 50,
+							sqlCount: 5, setupSqlCount: 3, bodySqlCount: 1, teardownSqlCount: 1
+						}],
+						suiteStats: []
+					}]
+				}]
+			}, {
+				name: "tests.specs.LegacySpec",
+				suiteStats: [{
+					name: "Legacy",
+					status: "Passed",
+					specStats: [{ name: "has no phase keys", status: "Passed", totalDuration: 300 }],
 					suiteStats: []
 				}]
 			}]
