@@ -118,3 +118,15 @@ travelTo("2026-10-04 12:00:00", function() {
 ```
 
 Features that read the clock through the seam (`$now()` / `$tick()`) honour it: cache expiry and culling, the RateLimiter rate-limit windows, and model `createdAt`/`updatedAt` timestamps. The override is request-scoped and restored after the callback (even if it throws), so it never leaks into another spec. It does not reach a separate `$testClient()` request (that runs its own request); test in-process code with it.
+
+## Finding slow specs (4.2+)
+
+`wheels test --slowest=20` lists the 20 slowest specs after the summary, each with the milliseconds spent in setup (all its `beforeEach` closures), body, and teardown (all its `afterEach` closures), then how the time splits across the whole run. The numbers come from the runner's JSON (`wheels test --reporter=json`, or `/wheels/app/tests?format=json`), where each spec of a `wheels.WheelsTest` bundle has `setupMs`, `bodyMs` and `teardownMs` next to `totalDuration`. A spec that never started (`xit`) has none of them.
+
+Add `--sql-counts` (or `&sqlCounts=true` on the runner URL) to also get `sqlCount`, `setupSqlCount`, `bodySqlCount` and `teardownSqlCount` per spec. They count what `recordQueries()` counts, so the same statements are left out (see "Counting the queries a call sends" above), and there is a count but no SQL time.
+
+```bash
+wheels test --slowest=20 --sql-counts
+```
+
+A large `setupMs` across many specs points at a `beforeEach` that rebuilds data; build it once in `beforeAll` or `tests/populate.cfm` instead.

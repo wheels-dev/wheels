@@ -45,7 +45,7 @@ Run the Wheels BDD test suite. Runs the app suite under `tests/specs/` by defaul
 #### Synopsis
 
 ```txt title="
-wheels test [--filter=<dir>] [--db=<engine>] [--verbose] [--ci] [--core] [--base-path=<path>] [flags]
+wheels test [--filter=<dir>] [--db=<engine>] [--verbose] [--ci] [--core] [--base-path=<path>] [--slowest=<N>] [--sql-counts] [flags]
 ```
 
 A bare positional argument is treated as the filter directory — `wheels test models` is equivalent to `wheels test --filter=models`.
@@ -64,6 +64,8 @@ A bare positional argument is treated as the filter directory — `wheels test m
 | `--no-test-db` | Disable the auto-swap to `<datasource>_test`. App tests run against your dev datasource, with whatever data is already in it. |
 | `--test-timeout=<seconds>` | How long to wait for the suite to finish, in seconds (default 900). Also settable with `WHEELS_TEST_TIMEOUT`; the flag wins over the variable. A value that is not a positive number prints a warning and falls back to the default. Use this rather than `--timeout`, which the LuCLI runtime itself takes on builds without the module-timeout fix ([#3678](https://github.com/wheels-dev/wheels/issues/3678)). |
 | `--base-path=<path>` | URL prefix the app is mounted under (e.g. `/myapp`). Auto-derived from `WHEELS_SUBPATH` or `set(subpath=...)` in `config/settings.cfm` when omitted. Leave unset for root-mounted apps (the default). |
+| `--slowest=<N>` | After the summary, list the N slowest specs (1 to 1000) with the milliseconds each spent in setup (`beforeEach`), body and teardown (`afterEach`), then how the time splits across all timed specs. Applies to the default `simple` reporter. See [Finding slow specs](#finding-slow-specs). |
+| `--sql-counts` | Count the SQL statements the model layer sends in each spec. Adds `sqlCount`, `setupSqlCount`, `bodySqlCount` and `teardownSqlCount` to each spec in the JSON, and a `sql` column to the `--slowest` list. Off by default. |
 
 #### `--db` is for `--core` runs only
 
@@ -92,6 +94,28 @@ wheels test --filter=models
 ```
 
 Runs every spec under `tests/specs/models/`. The CLI throws `Wheels.TestsFailed` (non-zero exit) when any spec fails or errors, when the runner reports `directoryRejected` or `bundlesDiscovered=0` (a rejected or vacuous `directory=` scope — [#3083](https://github.com/wheels-dev/wheels/issues/3083)), or when compile-skipped `*Spec.cfc` files were skipped by the runner.
+
+#### Finding slow specs
+
+```bash title="example"
+wheels test --slowest=3 --sql-counts
+```
+
+```txt title="output"
+12 passed (4.87s)
+
+Slowest 3 of 12 specs (ms):
+   total   setup    body  teardown    sql  spec
+     921     640     251        21     48  tests.specs.models.OrderSpec > Order > totals its line items
+     661     602      40        13     39  tests.specs.models.OrderSpec > Order > rejects an empty cart
+     436      88     330        12      9  tests.specs.controllers.OrdersSpec > Orders > lists open orders
+Time by phase across 12 timed specs: setup 2710 ms (58%), body 1650 ms (35%), teardown 310 ms (7%)
+SQL statements (model layer) across 12 counted specs: 391 (setup 262, body 118, teardown 11)
+```
+
+The list is built from the JSON the runner returns, where each spec of a bundle that extends `wheels.WheelsTest` carries `setupMs`, `bodyMs` and `teardownMs` next to its `totalDuration`. A spec without those keys (a bundle that extends something else, or an app on a Wheels version that doesn't report them) is listed by its total with a dash in the phase columns.
+
+`--sql-counts` sends `sqlCounts=true` to the runner. The counts cover statements sent through the model layer; raw `QueryExecute()` and `cfquery` calls are not counted. With `--reporter=json` the same keys are in the JSON and no list is printed. [Running Tests Locally](../../../testing/running-tests-locally/#finding-slow-specs) explains every key and its limits.
 
 #### Testing against different engines
 
@@ -161,6 +185,10 @@ wheels test --filter=models
 # output use a reporter
 wheels test --ci
 wheels test --reporter=tap
+
+# Where does the time go? The 20 slowest specs, split into setup / body /
+# teardown, with the SQL statements each sent through the model layer
+wheels test --slowest=20 --sql-counts
 
 # First-time browser setup, then exercise the browser specs
 wheels browser setup

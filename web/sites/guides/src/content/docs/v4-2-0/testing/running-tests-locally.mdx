@@ -44,7 +44,7 @@ wheels test --reporter=tap
 wheels test --ci
 ```
 
-The supported flags are `--filter=<dir>`, `--reporter=<simple|json|tap>`, `--verbose` / `-v`, `--ci`, `--no-test-db` (don't auto-swap to the `<datasource>_test` test database), `--base-path=<path>` (URL prefix for subfolder-mounted apps — auto-derived from `WHEELS_SUBPATH` or `set(subpath=...)` when omitted), and `--test-timeout=<seconds>` (how long to wait for the suite, default 900; also `WHEELS_TEST_TIMEOUT`). A positional argument acts as the filter. There's also `--core` (with `--db=`) for running the framework's own suite — see [the framework-testing page](/v4-2-0/contributing/running-framework-tests/).
+The supported flags are `--filter=<dir>`, `--reporter=<simple|json|tap>`, `--verbose` / `-v`, `--ci`, `--no-test-db` (don't auto-swap to the `<datasource>_test` test database), `--base-path=<path>` (URL prefix for subfolder-mounted apps — auto-derived from `WHEELS_SUBPATH` or `set(subpath=...)` when omitted), `--test-timeout=<seconds>` (how long to wait for the suite, default 900; also `WHEELS_TEST_TIMEOUT`), and `--slowest=<N>` with `--sql-counts` (see [Finding slow specs](#finding-slow-specs)). A positional argument acts as the filter. There's also `--core` (with `--db=`) for running the framework's own suite — see [the framework-testing page](/v4-2-0/contributing/running-framework-tests/).
 
 <Aside type="note" title="The test database">
 By default `wheels test` swaps your app onto a test copy of its datasource (`<datasource>_test` — for a fresh `wheels new` app that's the `db/test.sqlite` file scaffolded next to `db/development.sqlite`). First run against an empty test DB, the framework includes `tests/populate.cfm` so you can build schema and fixtures; subsequent runs reuse it. Pass `--no-test-db` to run against your development database instead.
@@ -83,6 +83,48 @@ An unrecognized `directory=` value is ignored and the **full** suite runs instea
 | Skip in source | `xdescribe(...)` / `xit(...)` — built into WheelsTest | same |
 
 WheelsTest doesn't ship tag-based include/exclude filtering at this release; directory or single-file filtering plus `xdescribe`/`xit` in the spec source is the supported granularity.
+
+## Finding slow specs
+
+Every spec in the JSON report has a `totalDuration` in milliseconds. For a spec bundle that extends `wheels.WheelsTest`, the report also says where inside the spec that time went:
+
+| Key | Milliseconds spent in |
+|-----|-----------------------|
+| `setupMs` | every `beforeEach` closure that applies to the spec, outermost `describe` first |
+| `bodyMs` | the spec's own body, including any `aroundEach` wrappers |
+| `teardownMs` | every `afterEach` closure that applies to the spec |
+
+`wheels test --slowest=<N>` prints the N slowest specs with that split after the normal summary, then how the time divides across all timed specs:
+
+```bash title="your shell — in your app root"
+wheels test --slowest=3 --sql-counts
+```
+
+```txt title="output"
+12 passed (4.87s)
+
+Slowest 3 of 12 specs (ms):
+   total   setup    body  teardown    sql  spec
+     921     640     251        21     48  tests.specs.models.OrderSpec > Order > totals its line items
+     661     602      40        13     39  tests.specs.models.OrderSpec > Order > rejects an empty cart
+     436      88     330        12      9  tests.specs.controllers.OrdersSpec > Orders > lists open orders
+Time by phase across 12 timed specs: setup 2710 ms (58%), body 1650 ms (35%), teardown 310 ms (7%)
+SQL statements (model layer) across 12 counted specs: 391 (setup 262, body 118, teardown 11)
+```
+
+A large `setupMs` on most specs usually means a `beforeEach` rebuilds data that could be built once in `beforeAll` or in `tests/populate.cfm`. See [Fixtures & Test Data](/v4-2-0/testing/fixtures-and-test-data/).
+
+`--sql-counts` adds the `sql` column. It sends `sqlCounts=true` to the runner, which then counts the SQL statements each spec sends and adds four more keys to the spec's entry: `sqlCount` (the whole spec) and `setupSqlCount`, `bodySqlCount` and `teardownSqlCount` (each phase). Without the CLI, add `&sqlCounts=true` to the runner URL yourself.
+
+What to know when you read the numbers:
+
+- **The three phase keys don't add up to `totalDuration`.** The difference is the runner's own work around the spec.
+- **A spec that never started has none of the keys**, for example an `xit`. A spec whose `beforeEach` throws has `bodyMs` and `teardownMs` at `0`, because neither ran.
+- **Bundles that don't extend `wheels.WheelsTest` have no phase keys.** `--slowest` still lists their specs by `totalDuration`, with a dash in the phase columns.
+- **SQL counts cover the model layer only.** They count what [`recordQueries()`](/v4-2-0/testing/model-tests/) counts: statements sent by finders, saves, deletes and the other model methods. Raw `QueryExecute()` and `cfquery` calls, transaction control, a finder answered from the per-request query cache, and requests made through the test client are not counted.
+- **There is a statement count, not a SQL time.** The model layer reports each statement before it runs it, so the time a statement took isn't known.
+- **SQL counting is off unless you ask for it**, because it makes the model layer build a text for every statement during the run.
+- **`--slowest` prints with the default `simple` reporter only.** With `--reporter=json` or `--reporter=tap` the output stays machine-readable; read the keys from the JSON instead.
 
 ## Common failure modes
 

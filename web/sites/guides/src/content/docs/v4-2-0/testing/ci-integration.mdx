@@ -119,7 +119,7 @@ A filtered run that names a directory the runner doesn't recognize silently runs
 | `--ci` | GitHub Actions `::error` annotations per failure, on top of the non-zero exit code |
 | `--verbose` / `-v` | Full bundle → suite → spec tree with the default reporter |
 
-Without the CLI, `?format=json` on the runner URL gives you the same document to post-process. If you want PR annotations on the "Files changed" tab, emit JUnit XML from the JSON and feed it to `EnricoMi/publish-unit-test-result-action`.
+Without the CLI, `?format=json` on the runner URL gives you the same document to post-process. Each spec in it has a `totalDuration` and, for bundles that extend `wheels.WheelsTest`, `setupMs`, `bodyMs` and `teardownMs`; add `&sqlCounts=true` (or `--sql-counts`) for per-spec SQL statement counts. [Finding slow specs](/v4-2-0/testing/running-tests-locally/#finding-slow-specs) lists the keys. If you want PR annotations on the "Files changed" tab, emit JUnit XML from the JSON and feed it to `EnricoMi/publish-unit-test-result-action`.
 
 ## Browser test gating in CI
 
