@@ -78,13 +78,26 @@ component extends="wheels.WheelsTest" {
 					"sample3 = function" & Chr(10) & Chr(9) & "(required struct request) {" & Chr(10) & "	request.wheels.tenant = ""x"";" & Chr(10) & "};",
 					'sample4 = (required struct request) => { request.wheels.tenant = "x"; return "ok"; };',
 					'sample5 = (required struct request) => request.wheels.tenant;',
-					'sample6 = request => { request.wheels.tenant = "x"; };'
+					'sample6 = request => { request.wheels.tenant = "x"; };',
+					// qa round 3: a semicolon inside an expression-body string literal must
+					// not truncate the captured body before the request.wheels access.
+					'sample7 = (required struct request) => "x;y" & request.wheels.tenant;',
+					'sample8 = (required struct request) => "a""b;c" & request.wheels.tenant;',
+					"sample9 = (required struct request) => 'a''b;c' & request.wheels.tenant;",
+					'sample10 = (required struct request) => /* ; */ request.wheels.tenant;'
 				];
 				for (var src in probes) {
 					var bodies = $requestParamClosureBodies($stripComments(src));
 					expect(ArrayLen(bodies)).toBe(1, "scanner missed a request-parameter closure in: " & src);
 					expect(Find("request.wheels", bodies[1])).toBeGT(0, "scanner did not capture the body of: " & src);
 				}
+				// Arrow-expression body with a string semicolon but no request use: the
+				// body must not be truncated at that `;` (so the trailing part is seen).
+				var noUse = $requestParamClosureBodies($stripComments('sample = (required struct request) => "x;y" & "safeTail";'));
+				expect(ArrayLen(noUse)).toBe(1);
+				expect(Find("safeTail", noUse[1])).toBeGT(0, "arrow-expression body truncated at a semicolon inside a string");
+				expect(Find("request.wheels", noUse[1])).toBe(0);
+
 				// Negative controls: no request parameter / no closure body.
 				expect(ArrayLen($requestParamClosureBodies($stripComments('sample = function (required struct item) { return "ok"; };')))).toBe(0);
 				expect(ArrayLen($requestParamClosureBodies($stripComments('sample = () => { return "ok"; };')))).toBe(0);
@@ -202,15 +215,10 @@ component extends="wheels.WheelsTest" {
 					ArrayAppend(bodies, Mid(arguments.source, after, arrowBodyEnd - after + 1));
 				}
 			} else {
-				// Expression body: up to the end of the statement/line.
-				var exprEnd = Find(Chr(10), arguments.source, after);
-				var semiPos = Find(";", arguments.source, after);
-				if (semiPos && (!exprEnd || semiPos < exprEnd)) {
-					exprEnd = semiPos;
-				}
-				if (!exprEnd) {
-					exprEnd = n + 1;
-				}
+				// Expression body: up to the terminating `;`/newline, with quoted strings
+				// (and their doubled-quote escapes) and comments skipped, so a `;` inside
+				// a string literal cannot truncate the body (qa round 3).
+				var exprEnd = $arrowExpressionEnd(arguments.source, after);
 				ArrayAppend(bodies, Mid(arguments.source, after, exprEnd - after));
 			}
 		}
@@ -304,6 +312,60 @@ component extends="wheels.WheelsTest" {
 			i--;
 		}
 		return 0;
+	}
+
+	/**
+	 * End position (exclusive) of an arrow-expression body starting at `start`: the
+	 * first `;`, CR or LF outside a quoted string or comment, or Len(source)+1.
+	 *
+	 * String handling matches the CFML literals this codebase uses: double- and
+	 * single-quoted strings with doubled-quote escapes (`""`, `''`). Backslash is an
+	 * ordinary character (CFML does not backslash-escape quotes). Block comments
+	 * (`/* ... *\/`) are skipped so their semicolons do not terminate the body; a
+	 * `//` comment ends the expression at its newline (which is the line end
+	 * anyway).
+	 */
+	private numeric function $arrowExpressionEnd(required string source, required numeric start) {
+		var i = arguments.start;
+		var n = Len(arguments.source);
+		var quoteChar = "";
+		while (i <= n) {
+			var ch = Mid(arguments.source, i, 1);
+			if (quoteChar != "") {
+				if (ch == quoteChar) {
+					if (Mid(arguments.source, i + 1, 1) == quoteChar) {
+						// Doubled-quote escape: stay inside the literal.
+						i += 2;
+						continue;
+					}
+					quoteChar = "";
+				}
+				i++;
+				continue;
+			}
+			if (ch == '"' || ch == "'") {
+				quoteChar = ch;
+				i++;
+				continue;
+			}
+			if (ch == "/" && Mid(arguments.source, i + 1, 1) == "*") {
+				var closeComment = Find("*/", arguments.source, i + 2);
+				if (closeComment) {
+					i = closeComment + 2;
+					continue;
+				}
+				return n + 1;
+			}
+			if (ch == "/" && Mid(arguments.source, i + 1, 1) == "/") {
+				var lineEnd = Find(Chr(10), arguments.source, i);
+				return lineEnd ? lineEnd : n + 1;
+			}
+			if (ch == ";" || ch == Chr(10) || ch == Chr(13)) {
+				return i;
+			}
+			i++;
+		}
+		return n + 1;
 	}
 
 	private boolean function $hasRequestParamName(required string params) {
