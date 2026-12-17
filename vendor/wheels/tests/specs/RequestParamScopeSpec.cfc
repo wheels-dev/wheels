@@ -67,6 +67,30 @@ component extends="wheels.WheelsTest" {
 				expect(totalHandlers >= 17).toBeTrue("the handler scan must find the request-parameter closures (" & totalHandlers & ")");
 			});
 
+			it("the scanner detects spaced function and arrow closures with a request parameter", () => {
+				// qa found the original scanner only matched `function(` with no space, so
+				// `function (required struct request) { ... }` (and arrow closures) were
+				// missed while the positive counts still passed. Each probe below carries a
+				// bare request.wheels use so detection is observable.
+				var probes = [
+					'sample1 = function (required struct request) { request.wheels.tenant = "x"; return "ok"; };',
+					'sample2 = function(required struct request) { request.wheels.tenant = "x"; return "ok"; };',
+					"sample3 = function" & Chr(10) & Chr(9) & "(required struct request) {" & Chr(10) & "	request.wheels.tenant = ""x"";" & Chr(10) & "};",
+					'sample4 = (required struct request) => { request.wheels.tenant = "x"; return "ok"; };',
+					'sample5 = (required struct request) => request.wheels.tenant;',
+					'sample6 = request => { request.wheels.tenant = "x"; };'
+				];
+				for (var src in probes) {
+					var bodies = $requestParamClosureBodies($stripComments(src));
+					expect(ArrayLen(bodies)).toBe(1, "scanner missed a request-parameter closure in: " & src);
+					expect(Find("request.wheels", bodies[1])).toBeGT(0, "scanner did not capture the body of: " & src);
+				}
+				// Negative controls: no request parameter / no closure body.
+				expect(ArrayLen($requestParamClosureBodies($stripComments('sample = function (required struct item) { return "ok"; };')))).toBe(0);
+				expect(ArrayLen($requestParamClosureBodies($stripComments('sample = () => { return "ok"; };')))).toBe(0);
+				expect(ArrayLen($requestParamClosureBodies($stripComments('sample = function (required struct request) { return "ok"; };')))).toBe(1);
+			});
+
 			it("WheelsTest exposes the no-request-parameter helpers", () => {
 				var source = $stripComments(FileRead(ExpandPath("/wheels/WheelsTest.cfc")));
 				for (var name in ["$builtInRequestTenant", "$hasBuiltInRequestTenant", "$clearBuiltInRequestTenant"]) {
@@ -90,40 +114,196 @@ component extends="wheels.WheelsTest" {
 	}
 
 	/**
-	 * Bodies of every `function(...)` whose parameter list names a parameter
-	 * `request` (closures handling the middleware request). Brace-matched with
-	 * string literals skipped; callers strip comments first.
+	 * Bodies of every closure whose parameter list names a parameter `request`
+	 * (closures handling the middleware request). Recognises the valid CFML forms:
+	 *   function(required struct request) { ... }
+	 *   function (required struct request) { ... }   (whitespace/newlines/tabs)
+	 *   (required struct request) => { ... }          (arrow, block body)
+	 *   (required struct request) => expression
+	 *   request => { ... } / request => expression    (single arrow parameter)
+	 * Arrow closures are used in this codebase (`() => { ... }` throughout the
+	 * specs, `(candidate) => expr` in WheelsTest), so they are in scope. Bodies
+	 * are brace-matched with string literals skipped; callers strip comments first.
 	 */
 	private array function $requestParamClosureBodies(required string source) {
 		var bodies = [];
 		var pos = 1;
 		var at = 0;
+		var n = Len(arguments.source);
+
+		// 1. function(...) / function (...) closures.
 		while (true) {
-			at = FindNoCase("function(", arguments.source, pos);
+			at = FindNoCase("function", arguments.source, pos);
 			if (!at) {
 				break;
 			}
-			pos = at + 9;
-			var openParams = at + 8;
-			var closeParams = Find(")", arguments.source, openParams);
-			if (!closeParams) {
-				break;
+			pos = at + 8;
+			// Must be the keyword, not the tail of an identifier ($myfunction / myfunction).
+			if (at > 1 && $isIdentChar(Mid(arguments.source, at - 1, 1))) {
+				continue;
 			}
-			var params = Mid(arguments.source, openParams, closeParams - openParams);
+			var openParams = $skipWhitespaceForward(arguments.source, at + 8);
+			if ($charAt(arguments.source, openParams) != "(") {
+				continue;
+			}
+			var closeParams = $matchingParen(arguments.source, openParams);
+			if (!closeParams) {
+				continue;
+			}
+			var params = Mid(arguments.source, openParams + 1, closeParams - openParams - 1);
 			if (!$hasRequestParamName(params)) {
 				continue;
 			}
-			var bodyStart = Find("{", arguments.source, closeParams);
-			if (!bodyStart) {
-				break;
+			var bodyStart = $skipWhitespaceForward(arguments.source, closeParams + 1);
+			if ($charAt(arguments.source, bodyStart) != "{") {
+				continue;
 			}
 			var bodyEnd = $matchingBrace(arguments.source, bodyStart);
 			if (!bodyEnd) {
-				break;
+				continue;
 			}
 			ArrayAppend(bodies, Mid(arguments.source, bodyStart, bodyEnd - bodyStart + 1));
 		}
+
+		// 2. Arrow closures: (params) => body or param => body.
+		pos = 1;
+		while (true) {
+			at = Find("=>", arguments.source, pos);
+			if (!at) {
+				break;
+			}
+			pos = at + 2;
+			var before = $skipWhitespaceBack(arguments.source, at - 1);
+			if (before < 1) {
+				continue;
+			}
+			var params = "";
+			if ($charAt(arguments.source, before) == ")") {
+				var openParen = $matchingOpenParen(arguments.source, before);
+				if (!openParen) {
+					continue;
+				}
+				params = Mid(arguments.source, openParen + 1, before - openParen - 1);
+			} else {
+				// Single unparenthesised identifier: request => ...
+				var identStart = before;
+				while (identStart >= 1 && $isIdentChar(Mid(arguments.source, identStart, 1))) {
+					identStart--;
+				}
+				params = Mid(arguments.source, identStart + 1, before - identStart);
+			}
+			if (!$hasRequestParamName(params)) {
+				continue;
+			}
+			var after = $skipWhitespaceForward(arguments.source, at + 2);
+			if ($charAt(arguments.source, after) == "{") {
+				var arrowBodyEnd = $matchingBrace(arguments.source, after);
+				if (arrowBodyEnd) {
+					ArrayAppend(bodies, Mid(arguments.source, after, arrowBodyEnd - after + 1));
+				}
+			} else {
+				// Expression body: up to the end of the statement/line.
+				var exprEnd = Find(Chr(10), arguments.source, after);
+				var semiPos = Find(";", arguments.source, after);
+				if (semiPos && (!exprEnd || semiPos < exprEnd)) {
+					exprEnd = semiPos;
+				}
+				if (!exprEnd) {
+					exprEnd = n + 1;
+				}
+				ArrayAppend(bodies, Mid(arguments.source, after, exprEnd - after));
+			}
+		}
+
 		return bodies;
+	}
+
+	private string function $charAt(required string source, required numeric position) {
+		if (arguments.position < 1 || arguments.position > Len(arguments.source)) {
+			return "";
+		}
+		return Mid(arguments.source, arguments.position, 1);
+	}
+
+	private boolean function $isIdentChar(required string ch) {
+		return Find(arguments.ch, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$") > 0;
+	}
+
+	private numeric function $skipWhitespaceForward(required string source, required numeric position) {
+		var i = arguments.position;
+		var n = Len(arguments.source);
+		while (i <= n) {
+			var code = Asc(Mid(arguments.source, i, 1));
+			if (code != 32 && code != 9 && code != 10 && code != 12 && code != 13) {
+				break;
+			}
+			i++;
+		}
+		return i;
+	}
+
+	private numeric function $skipWhitespaceBack(required string source, required numeric position) {
+		var i = arguments.position;
+		while (i >= 1) {
+			var code = Asc(Mid(arguments.source, i, 1));
+			if (code != 32 && code != 9 && code != 10 && code != 12 && code != 13) {
+				break;
+			}
+			i--;
+		}
+		return i;
+	}
+
+	/** Forward paren match with string literals skipped; returns the ")" position or 0. */
+	private numeric function $matchingParen(required string source, required numeric openPosition) {
+		var depth = 0;
+		var i = arguments.openPosition;
+		var n = Len(arguments.source);
+		var quoteChar = "";
+		while (i <= n) {
+			var ch = Mid(arguments.source, i, 1);
+			if (quoteChar != "") {
+				if (ch == quoteChar) {
+					quoteChar = "";
+				}
+				i++;
+				continue;
+			}
+			if (ch == '"' || ch == "'") {
+				quoteChar = ch;
+				i++;
+				continue;
+			}
+			if (ch == "(") {
+				depth++;
+			} else if (ch == ")") {
+				depth--;
+				if (depth == 0) {
+					return i;
+				}
+			}
+			i++;
+		}
+		return 0;
+	}
+
+	/** Backward paren match from a ")" (parameter lists are simple; no nested parens expected). */
+	private numeric function $matchingOpenParen(required string source, required numeric closePosition) {
+		var depth = 0;
+		var i = arguments.closePosition;
+		while (i >= 1) {
+			var ch = Mid(arguments.source, i, 1);
+			if (ch == ")") {
+				depth++;
+			} else if (ch == "(") {
+				depth--;
+				if (depth == 0) {
+					return i;
+				}
+			}
+			i--;
+		}
+		return 0;
 	}
 
 	private boolean function $hasRequestParamName(required string params) {
