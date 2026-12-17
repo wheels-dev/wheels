@@ -75,40 +75,54 @@ silent.
 5. Dispatch `adobe-patch-watch.yml` for the engine you bumped and confirm the
    summary names the new build.
 
-### Current known-bad (2026-12-16)
+### Current known-bad (refreshed 2026-12-16; watcher runs 2026-12-17 UTC)
+
+**Current patches, measured on develop `f607d79a5` (all three #4763 slices merged):**
+
+- **adobe2023 `2023.0.27+331060` (u27) — green.** [Run 49961749210](https://github.com/wheels-dev/wheels/actions/runs/49961749210), job 153998502966: Engine build `2023.0.27+331060`; `Suite HTTP status: 200`; `pass=7551 fail=0 error=0`. The observer warned that the listed entry was stale-green, so `2023.0.27+331060` is **removed** from `tools/docker/adobe-patch-known-bad.json`.
+- **adobe2025 `2025.0.15+332116` (u15) — still failing.** [Run 49961749210](https://github.com/wheels-dev/wheels/actions/runs/49961749210), job 153998502954: Engine build `2025.0.15+332116`; readiness passed (`/` → 200); `Suite HTTP status: 000` after the 900 s curl; `Result: UNPARSEABLE`; no `result.json` (artifact 2855 B = known-bad JSON only). The entry is **retained**; this is the Adobe-side compiler non-termination described below.
+
+**Older patches (no longer current):**
+
+- **adobe2023 `2023.0.26+331018` (u26)** and **adobe2025 `2025.0.14+332029` (u14)**: the 2026-12-16 rechecks and their retries — runs [49961846819](https://github.com/wheels-dev/wheels/actions/runs/49961846819) / [49965231545](https://github.com/wheels-dev/wheels/actions/runs/49965231545) for u26 and [49961849875](https://github.com/wheels-dev/wheels/actions/runs/49961849875) / [49965235534](https://github.com/wheels-dev/wheels/actions/runs/49965235534) for u14 — all failed at **readiness** (`engine never became ready (last HTTP 500)` across 120 attempts). They produced no `Engine build` / `Suite HTTP status` / `Result` line and no `result.json` (artifact 2855 B = known-bad JSON only). The masked-where corruption was fixed by #4769 and validated on the pinned engines, but these watcher runs **did not measure the suite**; the entries are **retained pending a green watcher suite run**, not because the fix is known to have failed.
 
 | engine | patch | evidence | recheck |
 |---|---|---|---|
-| adobe2023 | `2023.0.26+331018` | `GET /wheels/core/tests?db=sqlite&format=json` → HTTP 500 at `vendor/wheels/model/sql.cfm` (`Wheels.UnbindableWhereValue` path). Instrumented stage-1 log on an image rebuilt at this patch: input `username='<masked literal>'` → `stage1=[username1?8]` instead of `username=?`; pinned u11 returns `username=?`. **Recheck 2026-12-15 (dispatch 49662031019, job 152963074083): the run failed in readiness and did NOT measure the suite** — `/` never returned 200 across 120 attempts (no `Suite HTTP status`/`Result` line; no `result.json`, artifact 974 B). **Local measurement 2026-12-16** (image rebuilt at this patch, CFPM packages installed): `/` → 200, suite → HTTP 500 at `sql.cfm:1548` (`$throwUnbindableWhereValue(element = local.element);`). | 2027-01-14 |
-| adobe2023 | `2023.0.27+331060` | **Different from u26** — masked-where backreferences work on u27, and the suite runs instead of 500. Two u27 behavior changes break it: (1) `ReFind`/`ReMatch`/`ReMatchNoCase` return no match above ~64KB (64,000 chars matches; 100,000 returns 0); (2) in a function with a `request` parameter, bare `request.x =` writes the built-in scope while `IsDefined`/`StructKeyExists` see `arguments.request`, breaking `TenantResolver`. Watcher run 49479528657: `Suite HTTP status: 417`, 7411 pass/6 fail/4 error; reproduced locally on a rebuilt u27 image (HTTP 417, 7414/6/4, same specs). | 2027-01-14 |
-| adobe2025 | `2025.0.14+332029` | Same masked-where suite failure at the same `sql.cfm` path on an image rebuilt at this patch. **Recheck 2026-12-15 (dispatch 49662053253, job 152963097253): failed in readiness** — `/` never returned 200 across 120 attempts; no suite totals and no `result.json` (artifact 974 B). **Local measurement 2026-12-16** (image rebuilt at this patch, packages installed): `/` → 200, suite → HTTP 500 at `sql.cfm:1548` (`$throwUnbindableWhereValue`). | 2027-01-14 |
-| adobe2025 | `2025.0.15+332116` | **Different from u14** — CI facts (watcher run 49479528657): Engine build `2025.0.15+332116`, readiness passed (`/` → 200), `Suite HTTP status: 000` after the 900 s curl, no `result.json` (artifact 974 B). **Local reproduction (not observable in CI):** `/` → 200; suite still unanswered after >30 min at ~100% CPU; jstack shows `coldfusion.compiler.cfml40` frames (`jj_scan_token`/`generateParseException` via `FunctionParameters`/`lambdasDefinition`), with `vendor/wheels/tests/specs/model/crudSpec.cfc` open; single-bundle `parallelRunnerSpec` completed in 5 s after restart. Interpreted as an Adobe CFML compiler hang; the compiler mechanism is local evidence only. | 2027-01-14 |
+| adobe2023 | `2023.0.26+331018` | **Retained pending a suite measurement.** 2026-12-16 rechecks (runs above) failed at readiness; no suite, no `result.json`, artifact 2855 B. The masked-where `ReReplace(..., "\1?\8", "all")` bug was fixed by #4769 and its pinned-engine tests pass, but these runs did not exercise the suite. Original local measurement (2026-11-30): `GET /wheels/core/tests?db=sqlite&format=json` → HTTP 500 at `vendor/wheels/model/sql.cfm` (`Wheels.UnbindableWhereValue`). Delete after a green watcher run. | 2027-01-15 |
+| adobe2025 | `2025.0.14+332029` | **Retained pending a suite measurement.** Same 2026-12-16 readiness failure on both attempts; no suite, no `result.json`, artifact 2855 B. The masked-where bug was fixed by #4769 and its pinned-engine tests pass, but these runs did not exercise the suite. Original local measurement (2026-12-16): `/` → 200, suite → HTTP 500 at `sql.cfm:1548` (`$throwUnbindableWhereValue`). Delete after a green watcher run. | 2027-01-15 |
+| adobe2025 | `2025.0.15+332116` | **Adobe-side compiler hang.** Watcher run 49961749210 (job 153998502954): Engine build `2025.0.15+332116`, readiness passed (`/` → 200), `Suite HTTP status: 000` after the 900 s curl, `Result: UNPARSEABLE`, no `result.json` (artifact 2855 B). Previous watcher run 49479528657 showed the same build/readiness/000/no-result. **Local reproduction (not observable in CI):** `/` → 200; suite still unanswered after >30 min at ~100% CPU; jstack shows `coldfusion.compiler.cfml40` frames (`jj_scan_token`/`generateParseException` via `FunctionParameters`/`lambdasDefinition`), with `vendor/wheels/tests/specs/model/crudSpec.cfc` open; single-bundle `parallelRunnerSpec` completed in 5 s after restart. Interpreted as an Adobe CFML compiler hang; the compiler mechanism is local evidence only. | 2027-01-15 |
 
 A `recheck` date is a deadline, not a note: once it passes, the observer stops
 treating the entry as known-bad (the job goes red and files/updates an issue)
 instead of suppressing the failure forever. A green run that still has a
 known-bad entry logs a warning to remove the stale entry.
 
-This is a **Wheels/Adobe-patch incompatibility, not an Adobe outage**: the
-masked-where `ReReplace(..., "\1?\8", "all")` path in
-`vendor/wheels/model/sql.cfm` produces a corrupted element on u26/u14, so
-the where parser rejects it. Users on those patches hit it; the gating matrix
-cannot see it because its images predate the change.
+This is **not one bug**:
 
-**Can Wheels support the current patches?** Not yet, and the four entries above
-are not one bug:
+- **u26/u14 (masked-where)** — the `ReReplace(..., "\1?\8", "all")` corruption in
+  `vendor/wheels/model/sql.cfm` is fixed by #4769. Their entries remain above
+  only because the 2026-12-16 rechecks failed at readiness before running the
+  suite; they are deleted only after a genuine green watcher run.
+- **u27 (current 2023 patch)** — the `ReFind`/`ReMatch` ~64 KB cap and the
+  `request`-parameter ambiguity are fixed by #4771 and #4772. The current
+  `2023.0.27+331060` patch is green in watcher run 49961749210
+  (`Suite HTTP status: 200`, pass=7551 fail=0 error=0); its entry is removed.
+- **u15 (current 2025 patch)** — the CFML compiler does not terminate on valid
+  code in `crudSpec.cfc`; that is Adobe's compiler, not a Wheels runtime path.
+  No Wheels workaround is known, so the entry remains. Apps writing the same
+  construct can hang too; this should go to Adobe.
 
-- **u26/u14 (masked-where)** — a Wheels-side workaround is feasible: replace the
-  `ReReplace(..., "\1?\8", "all")` masking step in `sql.cfm` with an
-  engine-neutral character walk (same shape as the #4646 `\u` fix). Tracked
-  in #4763.
-- **u27** — two separate Adobe changes need Wheels workarounds: avoid regex
-  `ReFind`/`ReMatch` on inputs over ~64KB (use `FindNoCase` or slice first; the
-  failing uses are in test code, `GuidesLinkSpec` and `onerrorSpec`), and stop
-  relying on the ambiguous `request` token in `TenantResolver` (direct member
-  access instead of `IsDefined`/`StructKeyExists` for this scope). Tracked in
-  #4763; the request-scope change is the one that affects applications.
-- **u15** — the CFML compiler does not terminate on valid code in
-  `crudSpec.cfc`; that is Adobe's compiler, not a Wheels runtime path. A rewrite
-  of the triggering construct may unblock the suite, but apps writing the same
-  construct can hang too, so it should go to Adobe.
+**Can Wheels support the current patches? Partly.** The current Adobe CF 2023
+patch `2023.0.27+331060` (u27) is green on the watcher (run 49961749210:
+`Suite HTTP status: 200`, pass=7551 fail=0 error=0), with all three #4763
+slices merged. The current Adobe CF 2025 patch `2025.0.15+332116` (u15) still
+fails with `Suite HTTP status: 000` after 900 s and no `result.json`: its
+suite never returns because of the Adobe-side compiler hang. So Wheels supports
+the current 2023 patch but **not** the current 2025 patch. The older u26/u14
+patches are not current; #4769 fixed their masked-where bug, but their 2026-12-16
+watcher rechecks failed at readiness, so their records stay pending a suite
+measurement (they cannot be deleted on pinned evidence alone).
+
+The gating matrix still pins older images deliberately
+(`adobe@2023.0.11+330706` / `adobe@2025.0.06+331564`); it cannot see current-patch
+behaviour, which is why the observer above is the evidence for this section.
