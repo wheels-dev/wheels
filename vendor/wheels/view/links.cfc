@@ -96,8 +96,37 @@ component {
 	 */
 	public string function $sanitizeLinkToHref(required string href) {
 		local.trimmed = Trim(arguments.href);
-		if (ReFindNoCase("^(javascript|data)\s*:", local.trimmed)) {
-			return "";
+		// Plain prefix scan, not ReFindNoCase over the href: Adobe CF 2023 u27
+		// returns no match above ~64KB (#4763), and an href can carry a long query.
+		// Equivalent to ^(javascript|data)\s*: (the scheme must be followed by
+		// optional ASCII whitespace and a colon).
+		local.i = 1;
+		local.schemeLength = 0;
+		if (Len(local.trimmed) >= 10 && CompareNoCase(Left(local.trimmed, 10), "javascript") == 0) {
+			local.schemeLength = 10;
+		} else if (Len(local.trimmed) >= 4 && CompareNoCase(Left(local.trimmed, 4), "data") == 0) {
+			local.schemeLength = 4;
+		}
+		if (local.schemeLength) {
+			local.i = local.schemeLength + 1;
+			local.n = Len(local.trimmed);
+			while (local.i <= local.n) {
+				local.ch = Mid(local.trimmed, local.i, 1);
+				if (
+					local.ch != " "
+					&& local.ch != Chr(9)
+					&& local.ch != Chr(10)
+					&& local.ch != Chr(11)
+					&& local.ch != Chr(12)
+					&& local.ch != Chr(13)
+				) {
+					break;
+				}
+				local.i++;
+			}
+			if (local.i <= local.n && Mid(local.trimmed, local.i, 1) == ":") {
+				return "";
+			}
 		}
 		return arguments.href;
 	}
@@ -804,9 +833,11 @@ component {
 			}
 			local.i--;
 		}
+		// Lucee 7 crashes on Left(str, 0), and an all-punctuation or empty match
+		// drives local.i to 0 (CLAUDE.md cross-engine invariant 8).
 		return {
-			text = Left(arguments.str, local.i),
-			punctuation = Mid(arguments.str, local.i + 1, Len(arguments.str) - local.i)
+			text = local.i > 0 ? Left(arguments.str, local.i) : "",
+			punctuation = Len(arguments.str) > local.i ? Mid(arguments.str, local.i + 1, Len(arguments.str) - local.i) : ""
 		};
 	}
 
@@ -816,44 +847,78 @@ component {
 	 * payloads like &#111;nmouseover cannot bypass the pattern checks.
 	 */
 	public string function $decodeHtmlEntities(required string input) {
+		// Plain scans: reFindNoCase/reFind over the whole input return no match above
+		// ~64KB on Adobe CF 2023 u27 (#4763), which would skip entity decoding before
+		// the XSS sanitising pattern checks. Two passes (hex entities, then decimal
+		// entities in the result) preserve the old order.
+		local.result = $decodeEntitiesByPrefix(arguments.input, true);
+		local.result = $decodeEntitiesByPrefix(local.result, false);
+		return local.result;
+	}
+
+	/**
+	 * Internal. One $decodeHtmlEntities pass. `hex` true decodes &#xHH; entities,
+	 * false decodes &#NNN; entities. Plain Find/character loops, no regex.
+	 */
+	public string function $decodeEntitiesByPrefix(required string input, required boolean hex) {
 		local.result = arguments.input;
-		// Decode hex entities: &#xHH;
 		local.pos = 1;
-		while (true) {
-			local.match = reFindNoCase('&##x([0-9a-f]+);', local.result, local.pos, true);
-			if (local.match.pos[1] == 0) break;
-			local.hex = Mid(local.result, local.match.pos[2], local.match.len[2]);
-			// Cap the code point to the valid Unicode range (1..0x10FFFF) so overlong or
-			// out-of-range references can't crash Chr(); invalid entities are left untouched.
-			local.digits = ReReplace(local.hex, "^0+", "");
-			local.codePoint = (Len(local.digits) && Len(local.digits) <= 6) ? InputBaseN(local.digits, 16) : 0;
+		local.n = Len(local.result);
+		while (local.pos <= local.n) {
+			local.at = arguments.hex
+				? FindNoCase("&##x", local.result, local.pos)
+				: Find("&##", local.result, local.pos);
+			if (!local.at) {
+				break;
+			}
+			local.digitStart = arguments.hex ? local.at + 3 : local.at + 2;
+			if (!arguments.hex) {
+				// Leave &#xHH; to the hex pass (the old regex was &#(\d+);).
+				if (local.digitStart <= local.n) {
+					local.c = Mid(local.result, local.digitStart, 1);
+					if (local.c == "x" || local.c == "X") {
+						local.pos = local.at + 2;
+						continue;
+					}
+				}
+			}
+			local.i = local.digitStart;
+			while (local.i <= local.n) {
+				local.code = Asc(Mid(local.result, local.i, 1));
+				local.isDigit = (local.code >= 48 && local.code <= 57)
+					|| (arguments.hex && ((local.code >= 65 && local.code <= 70) || (local.code >= 97 && local.code <= 102)));
+				if (!local.isDigit) {
+					break;
+				}
+				local.i++;
+			}
+			local.validShape = local.i > local.digitStart && local.i <= local.n && Mid(local.result, local.i, 1) == ";";
+			if (!local.validShape) {
+				local.pos = local.at + (arguments.hex ? 3 : 2);
+				continue;
+			}
+			local.raw = Mid(local.result, local.digitStart, local.i - local.digitStart);
+			// Strip leading zeros with a plain scan (ReReplace("^0+", ...) would run
+			// on the entity digits, which can be large for a long invalid entity).
+			local.zeroEnd = 1;
+			while (local.zeroEnd <= Len(local.raw) && Mid(local.raw, local.zeroEnd, 1) == "0") {
+				local.zeroEnd++;
+			}
+			local.digits = Mid(local.raw, local.zeroEnd, Len(local.raw));
+			if (arguments.hex) {
+				local.codePoint = (Len(local.digits) && Len(local.digits) <= 6) ? InputBaseN(local.digits, 16) : 0;
+			} else {
+				local.codePoint = (Len(local.digits) && Len(local.digits) <= 7) ? Int(local.digits) : 0;
+			}
 			if (local.codePoint < 1 || local.codePoint > 1114111) {
-				local.pos = local.match.pos[1] + local.match.len[1];
+				local.pos = local.i + 1;
 				continue;
 			}
 			local.char = Chr(local.codePoint);
 			// Lucee 7 doesn't allow Left(str, 0); guard against match at position 1
-			local.prefix = local.match.pos[1] > 1 ? Left(local.result, local.match.pos[1] - 1) : "";
-			local.result = local.prefix & local.char & Mid(local.result, local.match.pos[1] + local.match.len[1], Len(local.result));
-			local.pos = local.match.pos[1] + Len(local.char);
-		}
-		// Decode decimal entities: &#NNN;
-		local.pos = 1;
-		while (true) {
-			local.match = reFind('&##(\d+);', local.result, local.pos, true);
-			if (local.match.pos[1] == 0) break;
-			local.dec = Mid(local.result, local.match.pos[2], local.match.len[2]);
-			// Same range cap as the hex branch above (1..0x10FFFF = 1114111).
-			local.digits = ReReplace(local.dec, "^0+", "");
-			local.codePoint = (Len(local.digits) && Len(local.digits) <= 7) ? Int(local.digits) : 0;
-			if (local.codePoint < 1 || local.codePoint > 1114111) {
-				local.pos = local.match.pos[1] + local.match.len[1];
-				continue;
-			}
-			local.char = Chr(local.codePoint);
-			local.prefix = local.match.pos[1] > 1 ? Left(local.result, local.match.pos[1] - 1) : "";
-			local.result = local.prefix & local.char & Mid(local.result, local.match.pos[1] + local.match.len[1], Len(local.result));
-			local.pos = local.match.pos[1] + Len(local.char);
+			local.prefix = local.at > 1 ? Left(local.result, local.at - 1) : "";
+			local.result = local.prefix & local.char & Mid(local.result, local.i + 1, Len(local.result));
+			local.pos = local.at + Len(local.char);
 		}
 		return local.result;
 	}

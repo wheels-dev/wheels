@@ -1119,7 +1119,29 @@
 	 */
 	public string function $validateCalculatedPropertySql(required string sql, required string propertyName) {
 		local.dangerous = ";|\bUNION\b|INTO\s+(?:OUT|DUMP)|\bEXEC(UTE)?\b|xp_|LOAD_FILE|BENCHMARK|SLEEP\s*\(";
-		if (ReFindNoCase(local.dangerous, arguments.sql)) {
+		// Each alternative matches a short token, so the pattern can be run over
+		// bounded overlapping windows instead of the whole SQL: Adobe CF 2023 u27
+		// returns no regex match above ~64KB (#4763), which would silently skip this
+		// check on a huge calculated expression. Overlap 1,000 chars keeps any
+		// token that crosses a window boundary inside the next window.
+		local.found = false;
+		local.sqlLen = Len(arguments.sql);
+		local.start = 1;
+		local.window = 32000;
+		local.overlap = 1000;
+		while (local.start <= local.sqlLen) {
+			local.sliceLen = Min(local.window, local.sqlLen - local.start + 1);
+			local.slice = Mid(arguments.sql, local.start, local.sliceLen);
+			if (ReFindNoCase(local.dangerous, local.slice)) {
+				local.found = true;
+				break;
+			}
+			if (local.start + local.sliceLen - 1 >= local.sqlLen) {
+				break;
+			}
+			local.start = local.start + local.sliceLen - local.overlap;
+		}
+		if (local.found) {
 			Throw(
 				type = "Wheels.InvalidCalculatedProperty",
 				message = "The calculated property `#arguments.propertyName#` contains potentially dangerous SQL patterns.",
