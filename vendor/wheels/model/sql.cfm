@@ -793,7 +793,11 @@
 					}
 				} else if (StructKeyExists(local.classData.calculatedProperties, arguments.item)) {
 					local.sql = Replace(local.classData.calculatedProperties[arguments.item].sql, ",", "[[comma]]", "all");
-					if (arguments.clause == "select" || !ReFind("^(SELECT )?(AVG|COUNT|MAX|MIN|SUM)\(.*\)", local.sql)) {
+					// Anchored at the start, so match a bounded prefix: Adobe CF 2023 u27
+					// returns no regex match above ~64KB (#4763). The closing paren of the
+					// call is not needed to tell an aggregate from another expression.
+					local.sqlPrefix = Mid(local.sql, 1, 200);
+					if (arguments.clause == "select" || !ReFind("^(SELECT )?(AVG|COUNT|MAX|MIN|SUM)\(", local.sqlPrefix)) {
 						local.toAppend &= "(" & local.sql & ")";
 						if (arguments.clause == "select") {
 							local.toAppend &= " AS " & arguments.item;

@@ -79,15 +79,18 @@ component extends="wheels.WheelsTest" {
 				var root = ExpandPath("/wheels/../..") & "/";
 				var allowed = $pinnedPages();
 				var found = 0;
+				var scanner = new wheels.tests._assets.LargeTextScan();
 				// Every CLI component, not just the two that build GuidesLink today,
 				// so a pinned() added in another service is checked too. The CLI's
 				// own specs are skipped: a fixture may quote a pinned() call.
+				// Scanned without a regex over the file: on Adobe u27 ReMatch returns
+				// no match above ~64KB and Module.cfc is 634KB (#4763).
 				for (var path in DirectoryList(root & "cli/lucli", true, "path", "*.cfc")) {
 					if (ReFind("[\\/]cli[\\/]lucli[\\/]tests[\\/]", path)) {
 						continue;
 					}
 					var file = ReplaceNoCase(path, root, "");
-					for (var call in ReMatch('pinned\(\s*"v[0-9]+-[0-9]+-0"\s*,\s*"[a-z0-9/_-]+"', FileRead(path))) {
+					for (var call in scanner.pinnedCalls(FileRead(path))) {
 						var parts = ReMatch('"[^"]+"', call);
 						var entry = ReReplace(parts[1], '"', "", "all") & "/" & ReReplace(ReReplace(parts[2], '"', "", "all"), "/$", "");
 						found++;
@@ -156,8 +159,11 @@ component extends="wheels.WheelsTest" {
 			"cli/lucli/services/Doctor.cfc"
 		];
 		var pages = ["upgrading/3x-to-4x", "upgrading/2x-to-3x"];
+		var scanner = new wheels.tests._assets.LargeTextScan();
+		// Plain substring scan: ReMatch over Module.cfc (634KB) finds nothing on
+		// Adobe u27 (#4763).
 		for (var file in files) {
-			for (var call in ReMatch('link\(\s*"[a-z0-9/_-]+"', FileRead(root & file))) {
+			for (var call in scanner.linkCalls(FileRead(root & file))) {
 				var page = ReReplace(ReReplace(call, '^link\(\s*"', ""), '/?"$', "");
 				if (!ArrayFindNoCase(pages, page)) {
 					ArrayAppend(pages, page);

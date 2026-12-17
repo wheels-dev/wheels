@@ -96,8 +96,37 @@ component {
 	 */
 	public string function $sanitizeLinkToHref(required string href) {
 		local.trimmed = Trim(arguments.href);
-		if (ReFindNoCase("^(javascript|data)\s*:", local.trimmed)) {
-			return "";
+		// Plain prefix scan, not ReFindNoCase over the href: Adobe CF 2023 u27
+		// returns no match above ~64KB (#4763), and an href can carry a long query.
+		// Equivalent to ^(javascript|data)\s*: (the scheme must be followed by
+		// optional ASCII whitespace and a colon).
+		local.i = 1;
+		local.schemeLength = 0;
+		if (Len(local.trimmed) >= 10 && CompareNoCase(Left(local.trimmed, 10), "javascript") == 0) {
+			local.schemeLength = 10;
+		} else if (Len(local.trimmed) >= 4 && CompareNoCase(Left(local.trimmed, 4), "data") == 0) {
+			local.schemeLength = 4;
+		}
+		if (local.schemeLength) {
+			local.i = local.schemeLength + 1;
+			local.n = Len(local.trimmed);
+			while (local.i <= local.n) {
+				local.ch = Mid(local.trimmed, local.i, 1);
+				if (
+					local.ch != " "
+					&& local.ch != Chr(9)
+					&& local.ch != Chr(10)
+					&& local.ch != Chr(11)
+					&& local.ch != Chr(12)
+					&& local.ch != Chr(13)
+				) {
+					break;
+				}
+				local.i++;
+			}
+			if (local.i <= local.n && Mid(local.trimmed, local.i, 1) == ":") {
+				return "";
+			}
 		}
 		return arguments.href;
 	}
@@ -616,7 +645,9 @@ component {
 			if ($engineAdapter().isBoxLang()) {
 				local.anchors = [];
 				local.tempText = arguments.text;
-				local.anchorMatches = ReMatchNoCase("<a\s[^>]*>.*?</a>", local.tempText);
+				// Plain scan, not ReMatchNoCase over the whole text: Adobe 2023 u27
+				// returns no regex match above ~64KB (#4763).
+				local.anchorMatches = $findAnchorTags(local.tempText);
 				for (local.i = 1; local.i <= ArrayLen(local.anchorMatches); local.i++) {
 					ArrayAppend(local.anchors, local.anchorMatches[local.i]);
 					local.tempText = Replace(local.tempText, local.anchorMatches[local.i], "___ANCHOR_PLACEHOLDER_" & local.i & "___", "one");
@@ -634,9 +665,9 @@ component {
 				}
 			} else {
 				if (arguments.relative) {
-					arguments.regex = "(?:(?:<a\s[^>]+)?(?:https?://|www\.|\/)[^\s\b]+)";
+					arguments.regex = "(?:(?:<a\s[^>]+)?(?:https?://|www\.|\/)[^\s]+)";
 				} else {
-					arguments.regex = "(?:(?:<a\s[^>]+)?(?:https?://|www\.)[^\s\b]+)";
+					arguments.regex = "(?:(?:<a\s[^>]+)?(?:https?://|www\.)[^\s]+)";
 				}
 				local.rv = $autoLinkLoop(text = local.rv, argumentCollection = arguments);
 			}
@@ -656,16 +687,19 @@ component {
 	 * Called from the autoLink function.
 	 */
 	public string function $autoLinkLoop(required string text, required string regex, string protocol = "") {
-		local.punctuationRegEx = "([^\w\/-]+)$";
 		local.startPosition = 1;
-		local.match = ReFindNoCase(arguments.regex, arguments.text, local.startPosition, true);
+		local.match = $findAutoLinkMatch(arguments.text, arguments.regex, local.startPosition);
 		while (local.match.pos[1] > 0) {
 			local.startPosition = local.match.pos[1] + local.match.len[1];
 			local.str = Mid(arguments.text, local.match.pos[1], local.match.len[1]);
 			if (Left(local.str, 2) != "<a") {
 				arguments.text = RemoveChars(arguments.text, local.match.pos[1], local.match.len[1]);
-				local.punctuation = ArrayToList(ReMatchNoCase(local.punctuationRegEx, local.str));
-				local.str = ReReplaceNoCase(local.str, local.punctuationRegEx, "", "all");
+				// Trailing punctuation after the URL, with plain character checks:
+				// ReMatchNoCase over the matched URL would hit the u27 regex cap on a
+				// very long match too (#4763).
+				local.trimmed = $autoLinkPunctuation(local.str);
+				local.punctuation = local.trimmed.punctuation;
+				local.str = local.trimmed.text;
 
 				// Make sure that links beginning with "www." have a protocol.
 				// Computed per match (not stored on `arguments`) so a www-form URL doesn't
@@ -691,9 +725,120 @@ component {
 			if (local.startPosition > Len(arguments.text)) {
 				break;
 			}
-			local.match = ReFindNoCase(arguments.regex, arguments.text, local.startPosition, true);
+			local.match = $findAutoLinkMatch(arguments.text, arguments.regex, local.startPosition);
 		}
 		return arguments.text;
+	}
+
+	/**
+	 * Internal. The next regex match for autoLink, found over bounded windows of
+	 * `text` rather than the whole document: Adobe CF 2023 u27 returns no match from
+	 * ReFind above ~64KB (#4763). Windows are 32KB, widened once to 60KB when a
+	 * match reaches the window end (a token crossing the boundary), both below the
+	 * cap; consecutive windows overlap so a token near a boundary is not missed.
+	 * Returns {pos: [absolutePosition], len: [length]} like ReFind's
+	 * returnSubExpressions output; pos[1] is 0 when there is no match.
+	 */
+	public struct function $findAutoLinkMatch(required string text, required string regex, required numeric startPosition) {
+		local.textLen = Len(arguments.text);
+		local.start = arguments.startPosition;
+		local.window = 32000;
+		local.maxWindow = 60000;
+		local.overlap = 1900;
+		while (local.start <= local.textLen) {
+			local.sliceLen = Min(local.window, local.textLen - local.start + 1);
+			local.slice = Mid(arguments.text, local.start, local.sliceLen);
+			local.match = ReFindNoCase(arguments.regex, local.slice, 1, true);
+			if (local.match.pos[1] > 0) {
+				// A match that touches the window end may continue past it: widen the
+				// window once to capture the rest of the token. A single token longer
+				// than ~60KB is pathological (not a real URL/email).
+				local.matchEnd = local.match.pos[1] + local.match.len[1] - 1;
+				if (
+					local.matchEnd >= local.sliceLen
+					&& local.start + local.sliceLen - 1 < local.textLen
+					&& local.sliceLen < local.maxWindow
+				) {
+					local.sliceLen = Min(local.maxWindow, local.textLen - local.start + 1);
+					local.slice = Mid(arguments.text, local.start, local.sliceLen);
+					local.match = ReFindNoCase(arguments.regex, local.slice, 1, true);
+				}
+				return {pos: [local.start + local.match.pos[1] - 1], len: [local.match.len[1]]};
+			}
+			if (local.start + local.sliceLen - 1 >= local.textLen) {
+				break;
+			}
+			local.start = local.start + local.sliceLen - local.overlap;
+		}
+		return {pos: [0], len: [0]};
+	}
+
+	/**
+	 * Internal. Existing `<a ...>...</a>` elements in `text`, found with plain
+	 * substring searches (no regex over the document). Mirrors
+	 * `ReMatchNoCase("<a\s[^>]*>.*?</a>", text)` for well-formed anchors.
+	 */
+	public array function $findAnchorTags(required string text) {
+		local.rv = [];
+		local.pos = 1;
+		while (local.pos <= Len(arguments.text)) {
+			local.open = FindNoCase("<a", arguments.text, local.pos);
+			if (!local.open) {
+				break;
+			}
+			// Require whitespace after `<a` (the old pattern was `<a\s`).
+			local.after = local.open + 2;
+			if (local.after <= Len(arguments.text)) {
+				local.code = Asc(Mid(arguments.text, local.after, 1));
+				if (local.code != 32 && local.code != 9 && local.code != 10 && local.code != 12 && local.code != 13) {
+					local.pos = local.open + 2;
+					continue;
+				}
+			} else {
+				break;
+			}
+			local.gt = Find(">", arguments.text, local.open);
+			if (!local.gt) {
+				break;
+			}
+			local.close = FindNoCase("</a>", arguments.text, local.gt + 1);
+			if (!local.close) {
+				break;
+			}
+			ArrayAppend(local.rv, Mid(arguments.text, local.open, local.close + 4 - local.open));
+			local.pos = local.close + 4;
+		}
+		return local.rv;
+	}
+
+	/**
+	 * Internal. Splits trailing punctuation off a matched URL: equivalent to
+	 * replacing `([^\w\/-]+)$` with "" and appending the removed suffix, computed
+	 * with character checks so no regex runs over the (possibly long) match.
+	 * `\w` here is ASCII letters, digits and underscore, as the Java default.
+	 */
+	public struct function $autoLinkPunctuation(required string str) {
+		local.i = Len(arguments.str);
+		while (local.i >= 1) {
+			local.ch = Mid(arguments.str, local.i, 1);
+			local.code = Asc(local.ch);
+			local.wordish = (local.code >= 48 && local.code <= 57)
+				|| (local.code >= 65 && local.code <= 90)
+				|| (local.code >= 97 && local.code <= 122)
+				|| local.ch == "_"
+				|| local.ch == "/"
+				|| local.ch == "-";
+			if (local.wordish) {
+				break;
+			}
+			local.i--;
+		}
+		// Lucee 7 crashes on Left(str, 0), and an all-punctuation or empty match
+		// drives local.i to 0 (CLAUDE.md cross-engine invariant 8).
+		return {
+			text = local.i > 0 ? Left(arguments.str, local.i) : "",
+			punctuation = Len(arguments.str) > local.i ? Mid(arguments.str, local.i + 1, Len(arguments.str) - local.i) : ""
+		};
 	}
 
 	/**
@@ -702,46 +847,105 @@ component {
 	 * payloads like &#111;nmouseover cannot bypass the pattern checks.
 	 */
 	public string function $decodeHtmlEntities(required string input) {
+		// Plain scans: reFindNoCase/reFind over the whole input return no match above
+		// ~64KB on Adobe CF 2023 u27 (#4763), which would skip entity decoding before
+		// the XSS sanitising pattern checks. Two passes (hex entities, then decimal
+		// entities in the result) preserve the old order.
+		local.result = $decodeEntitiesByPrefix(arguments.input, true);
+		local.result = $decodeEntitiesByPrefix(local.result, false);
+		return local.result;
+	}
+
+	/**
+	 * Internal. One $decodeHtmlEntities pass. `hex` true decodes &#xHH; entities,
+	 * false decodes &#NNN; entities. Plain Find/character loops, no regex.
+	 */
+	public string function $decodeEntitiesByPrefix(required string input, required boolean hex) {
 		local.result = arguments.input;
-		// Decode hex entities: &#xHH;
 		local.pos = 1;
-		while (true) {
-			local.match = reFindNoCase('&##x([0-9a-f]+);', local.result, local.pos, true);
-			if (local.match.pos[1] == 0) break;
-			local.hex = Mid(local.result, local.match.pos[2], local.match.len[2]);
-			// Cap the code point to the valid Unicode range (1..0x10FFFF) so overlong or
-			// out-of-range references can't crash Chr(); invalid entities are left untouched.
-			local.digits = ReReplace(local.hex, "^0+", "");
-			local.codePoint = (Len(local.digits) && Len(local.digits) <= 6) ? InputBaseN(local.digits, 16) : 0;
+		while (local.pos <= Len(local.result)) {
+			local.at = arguments.hex
+				? FindNoCase("&##x", local.result, local.pos)
+				: Find("&##", local.result, local.pos);
+			if (!local.at) {
+				break;
+			}
+			if (!arguments.hex && $isHexEntityStart(local.result, local.at)) {
+				// Leave &#xHH; to the hex pass (the old decimal regex was &#(\d+);).
+				local.pos = local.at + 1;
+				continue;
+			}
+			local.digitStart = local.at + (arguments.hex ? 3 : 2);
+			local.digitEnd = $scanEntityDigits(local.result, local.digitStart, arguments.hex);
+			if (!(local.digitEnd > local.digitStart) || Mid(local.result, local.digitEnd, 1) != ";") {
+				local.pos = local.at + (arguments.hex ? 3 : 2);
+				continue;
+			}
+			local.raw = Mid(local.result, local.digitStart, local.digitEnd - local.digitStart);
+			local.codePoint = $entityCodePoint($stripEntityLeadingZeros(local.raw), arguments.hex);
 			if (local.codePoint < 1 || local.codePoint > 1114111) {
-				local.pos = local.match.pos[1] + local.match.len[1];
+				local.pos = local.digitEnd + 1;
 				continue;
 			}
 			local.char = Chr(local.codePoint);
 			// Lucee 7 doesn't allow Left(str, 0); guard against match at position 1
-			local.prefix = local.match.pos[1] > 1 ? Left(local.result, local.match.pos[1] - 1) : "";
-			local.result = local.prefix & local.char & Mid(local.result, local.match.pos[1] + local.match.len[1], Len(local.result));
-			local.pos = local.match.pos[1] + Len(local.char);
-		}
-		// Decode decimal entities: &#NNN;
-		local.pos = 1;
-		while (true) {
-			local.match = reFind('&##(\d+);', local.result, local.pos, true);
-			if (local.match.pos[1] == 0) break;
-			local.dec = Mid(local.result, local.match.pos[2], local.match.len[2]);
-			// Same range cap as the hex branch above (1..0x10FFFF = 1114111).
-			local.digits = ReReplace(local.dec, "^0+", "");
-			local.codePoint = (Len(local.digits) && Len(local.digits) <= 7) ? Int(local.digits) : 0;
-			if (local.codePoint < 1 || local.codePoint > 1114111) {
-				local.pos = local.match.pos[1] + local.match.len[1];
-				continue;
-			}
-			local.char = Chr(local.codePoint);
-			local.prefix = local.match.pos[1] > 1 ? Left(local.result, local.match.pos[1] - 1) : "";
-			local.result = local.prefix & local.char & Mid(local.result, local.match.pos[1] + local.match.len[1], Len(local.result));
-			local.pos = local.match.pos[1] + Len(local.char);
+			local.prefix = local.at > 1 ? Left(local.result, local.at - 1) : "";
+			local.result = local.prefix & local.char & Mid(local.result, local.digitEnd + 1, Len(local.result));
+			local.pos = local.at + Len(local.char);
 		}
 		return local.result;
+	}
+
+	/** Internal. True when `at` (an "&#" position) starts an &#xHH; hex entity. */
+	public boolean function $isHexEntityStart(required string text, required numeric at) {
+		local.digitStart = arguments.at + 2;
+		if (local.digitStart > Len(arguments.text)) {
+			return false;
+		}
+		local.c = Mid(arguments.text, local.digitStart, 1);
+		return local.c == "x" || local.c == "X";
+	}
+
+	/**
+	 * Internal. Position of the first character at or after `start` that is not an
+	 * entity digit (hex digits for hex entities, decimal digits otherwise).
+	 */
+	public numeric function $scanEntityDigits(required string text, required numeric start, required boolean hex) {
+		local.i = arguments.start;
+		local.iEnd = Len(arguments.text);
+		while (local.i <= local.iEnd) {
+			local.code = Asc(Mid(arguments.text, local.i, 1));
+			local.isDigit = (local.code >= 48 && local.code <= 57);
+			if (!local.isDigit && arguments.hex) {
+				local.isDigit = (local.code >= 65 && local.code <= 70) || (local.code >= 97 && local.code <= 102);
+			}
+			if (!local.isDigit) {
+				break;
+			}
+			local.i++;
+		}
+		return local.i;
+	}
+
+	/** Internal. `value` without leading "0" characters (plain scan, no regex). */
+	public string function $stripEntityLeadingZeros(required string value) {
+		local.i = 1;
+		local.iEnd = Len(arguments.value);
+		while (local.i <= local.iEnd && Mid(arguments.value, local.i, 1) == "0") {
+			local.i++;
+		}
+		return Mid(arguments.value, local.i, local.iEnd);
+	}
+
+	/** Internal. Code point for entity digits, or 0 when out of range/empty. */
+	public numeric function $entityCodePoint(required string digits, required boolean hex) {
+		if (!Len(arguments.digits)) {
+			return 0;
+		}
+		if (arguments.hex) {
+			return Len(arguments.digits) <= 6 ? InputBaseN(arguments.digits, 16) : 0;
+		}
+		return Len(arguments.digits) <= 7 ? Int(arguments.digits) : 0;
 	}
 
 	public string function $paramsToQueryString(required any params, boolean encode = true) {
