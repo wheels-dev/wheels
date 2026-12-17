@@ -863,64 +863,89 @@ component {
 	public string function $decodeEntitiesByPrefix(required string input, required boolean hex) {
 		local.result = arguments.input;
 		local.pos = 1;
-		local.n = Len(local.result);
-		while (local.pos <= local.n) {
+		while (local.pos <= Len(local.result)) {
 			local.at = arguments.hex
 				? FindNoCase("&##x", local.result, local.pos)
 				: Find("&##", local.result, local.pos);
 			if (!local.at) {
 				break;
 			}
-			local.digitStart = arguments.hex ? local.at + 3 : local.at + 2;
-			if (!arguments.hex) {
-				// Leave &#xHH; to the hex pass (the old regex was &#(\d+);).
-				if (local.digitStart <= local.n) {
-					local.c = Mid(local.result, local.digitStart, 1);
-					if (local.c == "x" || local.c == "X") {
-						local.pos = local.at + 2;
-						continue;
-					}
-				}
+			if (!arguments.hex && $isHexEntityStart(local.result, local.at)) {
+				// Leave &#xHH; to the hex pass (the old decimal regex was &#(\d+);).
+				local.pos = local.at + 1;
+				continue;
 			}
-			local.i = local.digitStart;
-			while (local.i <= local.n) {
-				local.code = Asc(Mid(local.result, local.i, 1));
-				local.isDigit = (local.code >= 48 && local.code <= 57)
-					|| (arguments.hex && ((local.code >= 65 && local.code <= 70) || (local.code >= 97 && local.code <= 102)));
-				if (!local.isDigit) {
-					break;
-				}
-				local.i++;
-			}
-			local.validShape = local.i > local.digitStart && local.i <= local.n && Mid(local.result, local.i, 1) == ";";
-			if (!local.validShape) {
+			local.digitStart = local.at + (arguments.hex ? 3 : 2);
+			local.digitEnd = $scanEntityDigits(local.result, local.digitStart, arguments.hex);
+			if (!(local.digitEnd > local.digitStart) || Mid(local.result, local.digitEnd, 1) != ";") {
 				local.pos = local.at + (arguments.hex ? 3 : 2);
 				continue;
 			}
-			local.raw = Mid(local.result, local.digitStart, local.i - local.digitStart);
-			// Strip leading zeros with a plain scan (ReReplace("^0+", ...) would run
-			// on the entity digits, which can be large for a long invalid entity).
-			local.zeroEnd = 1;
-			while (local.zeroEnd <= Len(local.raw) && Mid(local.raw, local.zeroEnd, 1) == "0") {
-				local.zeroEnd++;
-			}
-			local.digits = Mid(local.raw, local.zeroEnd, Len(local.raw));
-			if (arguments.hex) {
-				local.codePoint = (Len(local.digits) && Len(local.digits) <= 6) ? InputBaseN(local.digits, 16) : 0;
-			} else {
-				local.codePoint = (Len(local.digits) && Len(local.digits) <= 7) ? Int(local.digits) : 0;
-			}
+			local.raw = Mid(local.result, local.digitStart, local.digitEnd - local.digitStart);
+			local.codePoint = $entityCodePoint($stripEntityLeadingZeros(local.raw), arguments.hex);
 			if (local.codePoint < 1 || local.codePoint > 1114111) {
-				local.pos = local.i + 1;
+				local.pos = local.digitEnd + 1;
 				continue;
 			}
 			local.char = Chr(local.codePoint);
 			// Lucee 7 doesn't allow Left(str, 0); guard against match at position 1
 			local.prefix = local.at > 1 ? Left(local.result, local.at - 1) : "";
-			local.result = local.prefix & local.char & Mid(local.result, local.i + 1, Len(local.result));
+			local.result = local.prefix & local.char & Mid(local.result, local.digitEnd + 1, Len(local.result));
 			local.pos = local.at + Len(local.char);
 		}
 		return local.result;
+	}
+
+	/** Internal. True when `at` (an "&#" position) starts an &#xHH; hex entity. */
+	public boolean function $isHexEntityStart(required string text, required numeric at) {
+		local.digitStart = arguments.at + 2;
+		if (local.digitStart > Len(arguments.text)) {
+			return false;
+		}
+		local.c = Mid(arguments.text, local.digitStart, 1);
+		return local.c == "x" || local.c == "X";
+	}
+
+	/**
+	 * Internal. Position of the first character at or after `start` that is not an
+	 * entity digit (hex digits for hex entities, decimal digits otherwise).
+	 */
+	public numeric function $scanEntityDigits(required string text, required numeric start, required boolean hex) {
+		local.i = arguments.start;
+		local.iEnd = Len(arguments.text);
+		while (local.i <= local.iEnd) {
+			local.code = Asc(Mid(arguments.text, local.i, 1));
+			local.isDigit = (local.code >= 48 && local.code <= 57);
+			if (!local.isDigit && arguments.hex) {
+				local.isDigit = (local.code >= 65 && local.code <= 70) || (local.code >= 97 && local.code <= 102);
+			}
+			if (!local.isDigit) {
+				break;
+			}
+			local.i++;
+		}
+		return local.i;
+	}
+
+	/** Internal. `value` without leading "0" characters (plain scan, no regex). */
+	public string function $stripEntityLeadingZeros(required string value) {
+		local.i = 1;
+		local.iEnd = Len(arguments.value);
+		while (local.i <= local.iEnd && Mid(arguments.value, local.i, 1) == "0") {
+			local.i++;
+		}
+		return Mid(arguments.value, local.i, local.iEnd);
+	}
+
+	/** Internal. Code point for entity digits, or 0 when out of range/empty. */
+	public numeric function $entityCodePoint(required string digits, required boolean hex) {
+		if (!Len(arguments.digits)) {
+			return 0;
+		}
+		if (arguments.hex) {
+			return Len(arguments.digits) <= 6 ? InputBaseN(arguments.digits, 16) : 0;
+		}
+		return Len(arguments.digits) <= 7 ? Int(arguments.digits) : 0;
 	}
 
 	public string function $paramsToQueryString(required any params, boolean encode = true) {
