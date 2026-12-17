@@ -506,17 +506,44 @@ component {
 		if (!FindNoCase("<meta", arguments.html) && !FindNoCase("<input", arguments.html)) {
 			return "";
 		}
-		for (var tag in ReMatchNoCase("<meta[^>]*>", arguments.html)) {
+		// Plain tag scans, not ReMatchNoCase over the HTML: Adobe CF 2023 u27
+		// returns no match above ~64KB (#4763), which would lose the CSRF token on
+		// large pages in app tests.
+		for (var tag in $findHtmlTags(arguments.html, "meta")) {
 			if (CompareNoCase($tagAttribute(tag, "name"), "csrf-token") == 0) {
 				return $decodeHtmlAttribute($tagAttribute(tag, "content"));
 			}
 		}
-		for (var tag in ReMatchNoCase("<input[^>]*>", arguments.html)) {
+		for (var tag in $findHtmlTags(arguments.html, "input")) {
 			if (CompareNoCase($tagAttribute(tag, "name"), "authenticityToken") == 0) {
 				return $decodeHtmlAttribute($tagAttribute(tag, "value"));
 			}
 		}
 		return "";
+	}
+
+	/**
+	 * Internal. Elements whose opening tag starts with `<tagName`, with plain
+	 * Find/FindNoCase (no regex over a possibly large HTML response). Mirrors
+	 * `ReMatchNoCase("<tagName[^>]*>", html)` for well-formed markup.
+	 */
+	public array function $findHtmlTags(required string html, required string tagName) {
+		local.rv = [];
+		local.needle = "<" & arguments.tagName;
+		local.pos = 1;
+		while (local.pos <= Len(arguments.html)) {
+			local.open = FindNoCase(local.needle, arguments.html, local.pos);
+			if (!local.open) {
+				break;
+			}
+			local.gt = Find(">", arguments.html, local.open);
+			if (!local.gt) {
+				break;
+			}
+			ArrayAppend(local.rv, Mid(arguments.html, local.open, local.gt - local.open + 1));
+			local.pos = local.gt + 1;
+		}
+		return local.rv;
 	}
 
 	// ─── Assertions ──────────────────────────────────────────────────

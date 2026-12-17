@@ -1,0 +1,1 @@
+- Source scans and `autoLink` no longer depend on a regex match over a document larger than ~64 KB, restoring `GuidesLinkSpec`/`onerrorSpec` and `autoLink()` on Adobe CF 2023 2023.0.27+331060 where `ReFind`/`ReMatch` return no match above that size (#4763)
