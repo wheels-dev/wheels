@@ -28,8 +28,8 @@ component extends="wheels.WheelsTest" {
 
 			beforeEach(function() {
 				// Ensure clean tenant state
-				if (IsDefined("request.wheels.tenant")) {
-					StructDelete(request.wheels, "tenant");
+				if ($hasBuiltInRequestTenant()) {
+					$clearBuiltInRequestTenant();
 				}
 
 				// Create and seed tables fresh for every test
@@ -62,8 +62,8 @@ component extends="wheels.WheelsTest" {
 			});
 
 			afterEach(function() {
-				if (IsDefined("request.wheels.tenant")) {
-					StructDelete(request.wheels, "tenant");
+				if ($hasBuiltInRequestTenant()) {
+					$clearBuiltInRequestTenant();
 				}
 				try { QueryExecute("DROP TABLE IF EXISTS mt_products", [], {datasource = dsA}); } catch (any e) {}
 				try { QueryExecute("DROP TABLE IF EXISTS mt_products", [], {datasource = dsB}); } catch (any e) {}
@@ -146,8 +146,8 @@ component extends="wheels.WheelsTest" {
 				// --- Request as Tenant A ---
 				var resultA = {ds = "", count = 0};
 				var handlerA = function(required struct request) {
-					if (IsDefined("request.wheels.tenant")) {
-						resultA.ds = request.wheels.tenant.dataSource;
+					if ($hasBuiltInRequestTenant()) {
+						resultA.ds = $builtInRequestTenant().dataSource;
 						var rows = QueryExecute("SELECT COUNT(*) AS cnt FROM mt_products", [], {datasource = resultA.ds});
 						resultA.count = rows.cnt;
 					}
@@ -164,8 +164,8 @@ component extends="wheels.WheelsTest" {
 				// --- Request as Tenant B ---
 				var resultB = {ds = "", count = 0};
 				var handlerB = function(required struct request) {
-					if (IsDefined("request.wheels.tenant")) {
-						resultB.ds = request.wheels.tenant.dataSource;
+					if ($hasBuiltInRequestTenant()) {
+						resultB.ds = $builtInRequestTenant().dataSource;
 						var rows = QueryExecute("SELECT COUNT(*) AS cnt FROM mt_products", [], {datasource = resultB.ds});
 						resultB.count = rows.cnt;
 					}
@@ -193,7 +193,7 @@ component extends="wheels.WheelsTest" {
 
 				var result = {hasTenant = false};
 				var handler = function(required struct request) {
-					result.hasTenant = IsDefined("request.wheels.tenant");
+					result.hasTenant = $hasBuiltInRequestTenant();
 					return "ok";
 				};
 				pipeline.run(
@@ -205,7 +205,7 @@ component extends="wheels.WheelsTest" {
 			});
 
 			it("$tenantDataSource() returns default DS when no tenant is active", function() {
-				StructDelete(request.wheels, "tenant");
+				$clearBuiltInRequestTenant();
 				var ds = application.wo.$tenantDataSource();
 				expect(ds).toBe(application.wheels.dataSourceName);
 			});

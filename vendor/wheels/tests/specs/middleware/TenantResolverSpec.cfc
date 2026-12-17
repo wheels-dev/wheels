@@ -6,8 +6,8 @@ component extends="wheels.WheelsTest" {
 
 			afterEach(function() {
 				// Only clean up the tenant key, never wipe request.wheels
-				if (IsDefined("request.wheels.tenant")) {
-					StructDelete(request.wheels, "tenant");
+				if ($hasBuiltInRequestTenant()) {
+					$clearBuiltInRequestTenant();
 				}
 			});
 
@@ -25,8 +25,8 @@ component extends="wheels.WheelsTest" {
 
 					var handler = function(required struct request) {
 						result.called = true;
-						if (IsDefined("request.wheels.tenant")) {
-							result.tenant = StructCopy(request.wheels.tenant);
+						if ($hasBuiltInRequestTenant()) {
+							result.tenant = StructCopy($builtInRequestTenant());
 						}
 						return "ok";
 					};
@@ -49,7 +49,7 @@ component extends="wheels.WheelsTest" {
 					var result = {hasTenant = false};
 
 					var handler = function(required struct request) {
-						result.hasTenant = IsDefined("request.wheels.tenant");
+						result.hasTenant = $hasBuiltInRequestTenant();
 						return "ok";
 					};
 					pipeline.run(request = reqData, coreHandler = handler);
@@ -69,7 +69,7 @@ component extends="wheels.WheelsTest" {
 					var result = {hasTenant = false};
 
 					var handler = function(required struct request) {
-						result.hasTenant = IsDefined("request.wheels.tenant");
+						result.hasTenant = $hasBuiltInRequestTenant();
 						return "ok";
 					};
 					pipeline.run(request = reqData, coreHandler = handler);
@@ -88,7 +88,7 @@ component extends="wheels.WheelsTest" {
 					var result = {hasTenant = false};
 
 					var handler = function(required struct request) {
-						result.hasTenant = IsDefined("request.wheels.tenant");
+						result.hasTenant = $hasBuiltInRequestTenant();
 						return "ok";
 					};
 					pipeline.run(request = reqData, coreHandler = handler);
@@ -107,8 +107,8 @@ component extends="wheels.WheelsTest" {
 					var result = {tenant = {}};
 
 					var handler = function(required struct request) {
-						if (IsDefined("request.wheels.tenant")) {
-							result.tenant = StructCopy(request.wheels.tenant);
+						if ($hasBuiltInRequestTenant()) {
+							result.tenant = StructCopy($builtInRequestTenant());
 						}
 						return "ok";
 					};
@@ -137,8 +137,8 @@ component extends="wheels.WheelsTest" {
 					var result = {tenant = {}};
 
 					var handler = function(required struct request) {
-						if (IsDefined("request.wheels.tenant")) {
-							result.tenant = StructCopy(request.wheels.tenant);
+						if ($hasBuiltInRequestTenant()) {
+							result.tenant = StructCopy($builtInRequestTenant());
 						}
 						return "ok";
 					};
@@ -163,7 +163,7 @@ component extends="wheels.WheelsTest" {
 
 					var handler = function(required struct request) {
 						result.called = true;
-						result.hasTenant = IsDefined("request.wheels.tenant");
+						result.hasTenant = $hasBuiltInRequestTenant();
 						return "ok";
 					};
 					pipeline.run(request = reqData, coreHandler = handler);
@@ -187,7 +187,7 @@ component extends="wheels.WheelsTest" {
 					var result = {hasTenant = false};
 
 					var handler = function(required struct request) {
-						result.hasTenant = IsDefined("request.wheels.tenant");
+						result.hasTenant = $hasBuiltInRequestTenant();
 						return "ok";
 					};
 					pipeline.run(request = reqData, coreHandler = handler);
@@ -212,8 +212,8 @@ component extends="wheels.WheelsTest" {
 					var result = {tenant = {}};
 
 					var handler = function(required struct request) {
-						if (IsDefined("request.wheels.tenant")) {
-							result.tenant = StructCopy(request.wheels.tenant);
+						if ($hasBuiltInRequestTenant()) {
+							result.tenant = StructCopy($builtInRequestTenant());
 						}
 						return "ok";
 					};
@@ -241,7 +241,7 @@ component extends="wheels.WheelsTest" {
 
 					var handler = function(required struct request) {
 						result.called = true;
-						result.hasTenant = IsDefined("request.wheels.tenant");
+						result.hasTenant = $hasBuiltInRequestTenant();
 						return "ok";
 					};
 					pipeline.run(request = reqData, coreHandler = handler);
@@ -264,7 +264,7 @@ component extends="wheels.WheelsTest" {
 					var result = {hasTenant = false};
 
 					var handler = function(required struct request) {
-						result.hasTenant = IsDefined("request.wheels.tenant");
+						result.hasTenant = $hasBuiltInRequestTenant();
 						return "ok";
 					};
 					pipeline.run(request = reqData, coreHandler = handler);
@@ -289,7 +289,7 @@ component extends="wheels.WheelsTest" {
 					};
 					pipeline.run(request = reqData, coreHandler = handler);
 
-					expect(IsDefined("request.wheels.tenant")).toBeFalse();
+					expect($hasBuiltInRequestTenant()).toBeFalse();
 				});
 
 				// #3336 hardening: an unresolved request must look unresolved for its whole
@@ -307,7 +307,7 @@ component extends="wheels.WheelsTest" {
 					var result = {hasTenant = true};
 
 					var handler = function(required struct request) {
-						result.hasTenant = IsDefined("request.wheels.tenant");
+						result.hasTenant = $hasBuiltInRequestTenant();
 						return "ok";
 					};
 					pipeline.run(request = reqData, coreHandler = handler);
@@ -336,7 +336,7 @@ component extends="wheels.WheelsTest" {
 					}
 
 					expect(result.threw).toBeTrue();
-					expect(IsDefined("request.wheels.tenant")).toBeFalse();
+					expect($hasBuiltInRequestTenant()).toBeFalse();
 				});
 			});
 

@@ -352,6 +352,37 @@ component extends="wheels.wheelstest.system.BaseSpec" {
     }
 
     /**
+     * The built-in request scope's tenant struct, or `{}` when none is set.
+     *
+     * A spec handler or middleware carries a parameter named `request`, so the bare
+     * `request` token inside it is ambiguous: on Adobe CF 2023 2023.0.27+331060 a
+     * bare write goes to the built-in scope while IsDefined/StructKeyExists resolve
+     * to `arguments.request`, and on Adobe 2025 the token resolves inconsistently
+     * within one function (cross-engine invariant 15, issue #4763). These helpers
+     * have NO parameter named `request`, so the bare scope reference inside them is
+     * unambiguously the built-in scope on every engine. Use them in spec handlers
+     * instead of `IsDefined("request...")` / `request.wheels.*`.
+     */
+    public struct function $builtInRequestTenant() {
+        if (IsDefined("request.wheels.tenant") && IsStruct(request.wheels.tenant)) {
+            return request.wheels.tenant;
+        }
+        return {};
+    }
+
+    /** True when the built-in request scope has a tenant (see $builtInRequestTenant). */
+    public boolean function $hasBuiltInRequestTenant() {
+        return IsDefined("request.wheels.tenant");
+    }
+
+    /** Removes the tenant from the built-in request scope (see $builtInRequestTenant). */
+    public void function $clearBuiltInRequestTenant() {
+        if (IsDefined("request.wheels.tenant")) {
+            StructDelete(request.wheels, "tenant");
+        }
+    }
+
+    /**
      * Runs `callback` and returns the SQL statements the model layer sent while it ran, as an array of
      * `{sql, dataSource}`. Each `sql` has a `?` for every bound value, so bound values aren't recorded; a
      * value written into the SQL itself (`parameterize=false`) appears as written.
