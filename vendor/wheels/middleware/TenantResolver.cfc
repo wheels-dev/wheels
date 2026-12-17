@@ -51,21 +51,20 @@ component implements="wheels.middleware.MiddlewareInterface" output="false" {
 	 * Resolve the tenant, set request.wheels.tenant, then delegate to the next middleware.
 	 */
 	public string function handle(required struct request, required any next) {
-		// Note: this function has a parameter named `request` (the MiddlewareInterface
-		// signature mandates it), so the bare `request` token is ambiguous. On Lucee and
-		// Adobe 2023 it resolves to the built-in request scope; on Adobe 2025 it does NOT
-		// resolve consistently — the same token can mean the built-in scope in one
-		// expression position and `arguments.request` in another within this function.
+		// This function has a parameter named `request` (the MiddlewareInterface signature
+		// mandates it), so the bare `request` token cannot be trusted. On Lucee and Adobe
+		// 2023 it resolves to the built-in request scope; on Adobe 2025 the same token can
+		// mean the built-in scope in one expression position and `arguments.request` in
+		// another; and on Adobe CF 2023 2023.0.27+331060 a bare `request.x =` writes the
+		// built-in scope while IsDefined/StructKeyExists resolve to `arguments.request`
+		// (cross-engine invariant 15, issue #4763).
 		//
 		// So: use `arguments.request` explicitly for the middleware pipeline's request
-		// struct, and touch the built-in scope (where $performQuery() and $get() read
-		// tenant state from) only through one of two self-consistent forms —
-		//   * `IsDefined("request.wheels.tenant")` before reading or deleting, which
-		//     string-resolves the whole path in a single evaluation, or
-		//   * assign before use: `if (!StructKeyExists(request, "wheels")) { request.wheels = {}; }`
-		// Never guard with `StructKeyExists(request, ...)` and then access `request.x` —
-		// the guard passes and the access throws `Element WHEELS is undefined in REQUEST`
-		// on Adobe 2025 (cross-engine invariant 15).
+		// struct, and never touch the built-in scope here. The built-in scope (where
+		// $performQuery() and $get() read tenant state from) is only accessed from
+		// $setRequestTenant / $clearRequestTenant below, helpers with NO parameter named
+		// `request`, where the bare `request` token is unambiguously the built-in scope on
+		// every engine.
 
 		local.tenant = $resolveTenant(arguments.request);
 
@@ -82,28 +81,16 @@ component implements="wheels.middleware.MiddlewareInterface" output="false" {
 			// Lock the tenant to prevent mid-request switching
 			local.tenant["$locked"] = true;
 
-			// Ensure request.wheels exists (ACF won't auto-create nested keys)
-			if (!StructKeyExists(request, "wheels")) {
-				request.wheels = {};
-			}
-
-			// Set on the built-in request scope (where $performQuery reads it)
-			request.wheels.tenant = local.tenant;
+			// Set on the built-in request scope (where $performQuery reads it). The helper
+			// has no `request` parameter, so the bare scope reference inside it is safe.
+			$setRequestTenant(local.tenant);
 		} else {
-			if (IsDefined("request.wheels.tenant")) {
-				// The resolver found no match. Drop any value already sitting on the key so a stale
-				// or foreign one can't outlive resolution and be read downstream as a resolved
-				// tenant — an unresolved request must look unresolved for the whole request (#3336).
-				//
-				// Guard with IsDefined on the full path, matching the finally block below. A
-				// `StructKeyExists(request, "wheels")` guard is NOT equivalent here: this function
-				// takes a parameter named `request`, and on Adobe 2025 the bare `request` token
-				// resolves differently between the StructKeyExists argument and the `request.wheels`
-				// member-access expression, so the guard passed and the delete then threw
-				// `Element WHEELS is undefined in REQUEST`. IsDefined resolves the whole dotted path
-				// in one evaluation, so it cannot disagree with itself.
-				StructDelete(request.wheels, "tenant");
-			}
+			// The resolver found no match. Drop any value already sitting on the key so a
+			// stale or foreign one can't outlive resolution and be read downstream as a
+			// resolved tenant — an unresolved request must look unresolved for the whole
+			// request (#3336). The no-parameter helper keeps the built-in scope access
+			// unambiguous here.
+			$clearRequestTenant();
 			if (variables.failClosed) {
 				try {
 					cfheader(statusCode = "403");
@@ -117,9 +104,31 @@ component implements="wheels.middleware.MiddlewareInterface" output="false" {
 			return arguments.next(arguments.request);
 		} finally {
 			// Clean up tenant context from the built-in request scope
-			if (IsDefined("request.wheels.tenant")) {
-				StructDelete(request.wheels, "tenant");
-			}
+			$clearRequestTenant();
+		}
+	}
+
+	/**
+	 * Internal. Sets the tenant on the built-in request scope. Deliberately has NO
+	 * parameter named `request`: in a function without one, the bare `request` token
+	 * is the built-in scope on every engine (including Adobe CF 2023 2023.0.27+331060
+	 * and Adobe 2025 — see handle()).
+	 */
+	private void function $setRequestTenant(required struct tenant) {
+		// Ensure request.wheels exists (ACF won't auto-create nested keys)
+		if (!StructKeyExists(request, "wheels")) {
+			request.wheels = {};
+		}
+		request.wheels.tenant = arguments.tenant;
+	}
+
+	/**
+	 * Internal. Removes the tenant from the built-in request scope. No parameter
+	 * named `request` — see $setRequestTenant.
+	 */
+	private void function $clearRequestTenant() {
+		if (IsDefined("request.wheels.tenant")) {
+			StructDelete(request.wheels, "tenant");
 		}
 	}
 

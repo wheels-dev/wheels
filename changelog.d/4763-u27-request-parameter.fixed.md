@@ -1,0 +1,1 @@
+- `TenantResolver` and the middleware test handlers now access the built-in `request` scope only through helpers with no `request` parameter, fixing tenant resolution on Adobe CF 2023 2023.0.27+331060 and documenting the no-parameter-helper pattern for application middleware (#4763)

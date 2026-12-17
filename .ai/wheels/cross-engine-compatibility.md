@@ -463,41 +463,111 @@ public void function $myTagWrapper() {
 
 **Reference fix**: [#2756](https://github.com/wheels-dev/wheels/pull/2756) — adds `$responseCommitted()` and applies the defensive shape to `$header()` and `$content()`.
 
-### A Parameter Named `request` Makes the Bare `request` Token Ambiguous (Adobe CF 2025)
+### A Parameter Named `request` Makes the Bare `request` Token Ambiguous (Adobe CF 2025, and Adobe CF 2023 2023.0.27+331060)
 
-In a function that declares a parameter named `request`, Adobe CF 2025 does **not** resolve the bare `request` token consistently across expression positions. Passed as a function argument it can resolve to the built-in `request` scope, while a `request.x` member-access expression in the same function resolves to `arguments.request`. A guard written in one position therefore cannot protect an access written in the other — the guard passes and the access throws.
+`wheels.middleware.MiddlewareInterface` fixes the signature
+`handle(required struct request, required any next)`, so *every* middleware
+component (and many spec handlers) has a parameter named `request`. On two
+Adobe builds the bare `request` token inside such a function cannot be trusted:
+
+- **Adobe CF 2025** resolves the token inconsistently across expression
+  positions. Passed as a function argument it can resolve to the built-in
+  `request` scope, while a `request.x` member-access expression in the same
+  function resolves to `arguments.request`. A guard written in one position
+  cannot protect an access written in the other — the guard passes and the
+  access throws `Element WHEELS is undefined in REQUEST`.
+- **Adobe CF 2023 2023.0.27+331060** flips the pairing: a bare
+  `request.x = ...` assignment writes the **built-in** `request` scope while
+  `IsDefined("request.x")` and `StructKeyExists(request, ...)` resolve to
+  **`arguments.request`**. A function that writes through `request.x` and
+  guards/cleans through `IsDefined` sees the guard disagree with its own write.
+
+Neither `IsDefined("request...")` nor assign-before-use is enough on its own for
+a function that declares a parameter named `request`, because those forms still
+name the bare token. The pattern that works on every engine is to move every
+access to the **built-in** scope into helpers that do **not** have a parameter
+named `request`, and keep `arguments.request` for the middleware request struct:
 
 ```cfm
 public string function handle(required struct request, required any next) {
-
-    // WRONG — the two `request` tokens can resolve to different things on Adobe 2025.
-    // StructKeyExists sees the key on the built-in scope and returns true; the
-    // member-access expression then resolves to arguments.request, which has no
-    // `wheels` key, and throws `Element WHEELS is undefined in REQUEST`.
-    if (StructKeyExists(request, "wheels")) {
-        StructDelete(request.wheels, "tenant");
+    // arguments.request is the pipeline request struct; the built-in scope is
+    // only touched from the helpers below.
+    local.tenant = $resolveTenant(arguments.request);
+    if ($isResolved(local.tenant)) {
+        $setRequestTenant(local.tenant);          // built-in request.wheels.tenant
+    } else {
+        $clearRequestTenant();
     }
-
-    // RIGHT (a) — IsDefined string-resolves the whole dotted path in a single
-    // evaluation, so the guard and the access cannot disagree.
-    if (IsDefined("request.wheels.tenant")) {
-        StructDelete(request.wheels, "tenant");
+    try {
+        return arguments.next(arguments.request);
+    } finally {
+        $clearRequestTenant();
     }
+}
 
-    // RIGHT (b) — assign before use, so the key exists on that path regardless
-    // of how the token resolved.
+// No parameter named `request` here, so `request` is unambiguously the
+// built-in scope on every engine (2023 u27, 2025, Lucee, BoxLang, RustCFML).
+private void function $setRequestTenant(required struct tenant) {
     if (!StructKeyExists(request, "wheels")) {
         request.wheels = {};
     }
-    request.wheels.tenant = local.tenant;
+    request.wheels.tenant = arguments.tenant;
+}
+private void function $clearRequestTenant() {
+    if (IsDefined("request.wheels.tenant")) {
+        StructDelete(request.wheels, "tenant");
+    }
 }
 ```
 
-**Why**: `wheels.middleware.MiddlewareInterface` fixes the signature `handle(required struct request, required any next)`, so *every* middleware component has a parameter named `request` and is exposed to this. Lucee 6/7, BoxLang and Adobe CF 2023 all resolve the bare token to the built-in scope in both positions, so **a green local Lucee run and green Adobe 2023 smokes do NOT cover this** — only the Adobe 2025 matrix legs catch it.
+**In Wheels code:** `wheels.middleware.TenantResolver.handle()` uses
+`$setRequestTenant()` / `$clearRequestTenant()` for the built-in scope and
+`arguments.request` for the pipeline struct; its other private helpers
+(`$resolveTenant`, `$resolveFromSubdomain`, `$resolveFromHeader`,
+`$resolveFromCustom`, `$invokeResolver`) only pass `arguments.request` and never
+touch the built-in scope. `RequestParamScopeSpec` source-guards that `handle()`
+has no bare `request.wheels` / `IsDefined("request` / `StructKeyExists(request`.
 
-Note the interaction with anti-pattern 11 (reserved scope names shadowing parameters): that entry says never *name* a parameter after a reserved scope. Middleware can't follow that rule — the interface mandates it — so middleware must instead follow the two safe patterns above and never mix them with a bare-token guard.
+**In specs:** a handler passed to `Pipeline.run()` / `TenantResolver` usually
+declares `function(required struct request)` and wants to assert on
+`request.wheels.tenant`. Read and clean the built-in scope through the
+`WheelsTest` helpers that have no `request` parameter:
+`$builtInRequestTenant()` (returns the struct or `{}`),
+`$hasBuiltInRequestTenant()`, and `$clearBuiltInRequestTenant()` — never
+`IsDefined("request...")` or `request.wheels.*` inside a function with that
+parameter. `TenantResolverSpec`, `MultiTenantIntegrationSpec` and
+`MiddlewareHardenerShouldSpec` use them, and `RequestParamScopeSpec` guards
+that no `request`-parameter closure in those files contains the mixed forms.
 
-**Reference fix**: [#3338](https://github.com/wheels-dev/wheels/pull/3338) — the tenant-context hardening for [#3336](https://github.com/wheels-dev/wheels/issues/3336) added a `StructKeyExists(request, "wheels")` guard to `TenantResolver.handle()`; it errored on all five Adobe 2025 database legs (8 specs each) while every other engine stayed green, and was switched to the `IsDefined()` form already used by the same function's `finally` block.
+**Why**: Lucee 6/7, BoxLang and Adobe CF 2023 *before* u27 resolve the bare
+token consistently, so a green local Lucee run and green Adobe 2023 smokes do
+NOT cover either Adobe failure — only the Adobe 2025 matrix legs and the
+`adobe-patch-watch` run on u27 catch them. (u27 is not in pinned CI.)
+
+**Applications are still exposed.** Fixing Wheels' `TenantResolver` does not
+fix application middleware that declares a parameter named `request` and mixes
+bare-token writes with `IsDefined`/`StructKeyExists` reads. App authors should:
+
+- move built-in-scope access into a private helper with no `request` parameter
+  (the pattern above), or
+- read tenant state through `tenant()` / `$tenantDataSource()`, neither of which
+  has a `request` parameter, or
+- pin Adobe CF 2023 below u27 / wait for an Adobe fix when neither is possible.
+
+No framework change can make every third-party `request`-parameter function
+consistent.
+
+Note the interaction with anti-pattern 11 (reserved scope names shadowing
+parameters): that entry says never *name* a parameter after a reserved scope.
+Middleware can't follow that rule — the interface mandates it — so middleware
+must use the no-parameter-helper pattern above.
+
+**References**: [#3338](https://github.com/wheels-dev/wheels/pull/3338) (Adobe
+2025 tenant-context hardening that first exposed the token ambiguity) and
+[#4763](https://github.com/wheels-dev/wheels/issues/4763) slice 3 (u27's
+opposite pairing; this helper pattern). Separately, u27's `ReFind`/`ReMatch`
+~64 KB cap is a different change — see PR #4771 and its u27 regex-cap section
+in this file.
 
 ### First Subclass Created Inside a Mixin UDF Breaks the Super-Scope Stack (Adobe CF 2023/2025)
 

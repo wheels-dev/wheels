@@ -213,8 +213,8 @@ component extends="wheels.WheelsTest" {
 		describe("S5 TenantResolver unmatched fail-closed is opt-in", function() {
 
 			afterEach(function() {
-				if (IsDefined("request.wheels.tenant")) {
-					StructDelete(request.wheels, "tenant");
+				if ($hasBuiltInRequestTenant()) {
+					$clearBuiltInRequestTenant();
 				}
 			});
 
@@ -227,7 +227,7 @@ component extends="wheels.WheelsTest" {
 				var result = {called = false, hasTenant = false};
 				var handler = function(required struct request) {
 					result.called = true;
-					result.hasTenant = IsDefined("request.wheels.tenant");
+					result.hasTenant = $hasBuiltInRequestTenant();
 					return "proceeded";
 				};
 				var body = pipeline.run(request = {cgi = {}}, coreHandler = handler);
@@ -267,8 +267,8 @@ component extends="wheels.WheelsTest" {
 				var result = {called = false, tenantId = ""};
 				var handler = function(required struct request) {
 					result.called = true;
-					if (IsDefined("request.wheels.tenant")) {
-						result.tenantId = request.wheels.tenant.id;
+					if ($hasBuiltInRequestTenant()) {
+						result.tenantId = $builtInRequestTenant().id;
 					}
 					return "ok";
 				};
