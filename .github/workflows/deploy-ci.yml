@@ -168,7 +168,7 @@ jobs:
         # failure in an aggregate can be identified afterwards (#3694: a
         # run reported 9 failures but only 8 could be named).
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: cli-test-results
           path: ${{ runner.temp }}/cli-test-results.json

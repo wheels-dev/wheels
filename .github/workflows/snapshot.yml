@@ -202,7 +202,7 @@ jobs:
 
       - name: Upload test results
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: test-results-lucee7-sqlite
           path: /tmp/test-results/
@@ -210,7 +210,7 @@ jobs:
 
       - name: Upload JUnit results
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: junit-lucee7-sqlite
           path: /tmp/junit-results/
@@ -234,7 +234,7 @@ jobs:
           echo "Generated $SNAPSHOT_FILE ($(wc -c < "$SNAPSHOT_FILE") bytes)"
 
       - name: Upload API docs snapshot
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: api-docs-snapshot
           path: docs/api/v*-snapshot.json

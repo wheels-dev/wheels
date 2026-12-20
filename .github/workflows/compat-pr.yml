@@ -308,7 +308,7 @@ jobs:
       - name: Upload the test result JSON
         # The whole result, so any failure can be read after the job ends (#3763).
         if: failure() && steps.changes.outputs.framework_changed == 'true'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: compat-pr-result-${{ matrix.cfengine }}-${{ matrix.database }}
           path: /tmp/${{ matrix.cfengine }}-${{ matrix.database }}-result.txt
