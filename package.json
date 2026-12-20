@@ -11,7 +11,7 @@
     "issue-resolver:run": "tsx tools/issue-resolver/run.ts"
   },
   "devDependencies": {
-    "@anthropic-ai/sdk": "^0.91.1",
+    "@anthropic-ai/sdk": "^1.22.0",
     "@commitlint/cli": "^21.3.0",
     "@commitlint/config-conventional": "^21.3.0",
     "@playwright/test": "^1.58.2",
