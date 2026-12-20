@@ -32,7 +32,7 @@ jobs:
     name: Adobe watch verdict fixtures
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Test the result parser
         run: python3 tools/ci/test_adobe_patch_watch_result.py
       - name: Test the verdict classifier

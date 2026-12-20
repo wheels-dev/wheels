@@ -40,7 +40,7 @@ jobs:
       images: ${{ steps.list.outputs.images }}
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -70,7 +70,7 @@ jobs:
         image: ${{ fromJSON(needs.list.outputs.images) }}
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -105,7 +105,7 @@ jobs:
         image: ${{ fromJSON(needs.list.outputs.images) }}
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 

@@ -32,7 +32,7 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       # Engine-free: pins run-suite.sh's result parsing, keys and exit codes
       # (0 accepted / 3 rejected / 1 not evaluable) against fixtures (#3687).
