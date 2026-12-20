@@ -19,7 +19,7 @@
 		"@wheels-dev/ui": "workspace:*",
 		"astro": "^7.4.7",
 		"remark-gfm": "^4.0.1",
-		"sharp": "^0.35.4"
+		"sharp": "^0.35.6"
 	},
 	"devDependencies": {
 		"@astrojs/check": "^0.9.4",
