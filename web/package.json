@@ -22,7 +22,7 @@
 		"visual:baseline": "node scripts/visual-regression.mjs --update"
 	},
 	"devDependencies": {
-		"pixelmatch": "^7.1.0",
+		"pixelmatch": "^8.0.0",
 		"playwright": "^1.66.0",
 		"pngjs": "^7.0.0",
 		"prettier": "^3.4.2",
