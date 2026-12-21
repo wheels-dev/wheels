@@ -13,9 +13,9 @@
 	},
 	"dependencies": {
 		"@astrojs/markdown-remark": "^7.4.0",
-		"@astrojs/starlight": "^0.42.5",
+		"@astrojs/starlight": "^0.43.3",
 		"@wheels-dev/ui": "workspace:*",
-		"astro": "^7.4.7",
+		"astro": "^7.5.0",
 		"sharp": "^0.35.6"
 	},
 	"devDependencies": {
