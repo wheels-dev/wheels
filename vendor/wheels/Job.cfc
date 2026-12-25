@@ -872,6 +872,11 @@ component {
 			return local.result;
 		}
 
+		// Per-attempt history (#4497): open one row for this attempt now that the claim is ours.
+		// A no-op when jobsAttemptHistory is off (no query, no table).
+		local.attempt = Val(arguments.jobRow.attempts) + 1;
+		$startJobAttempt(jobId = arguments.jobRow.id, attempt = local.attempt);
+
 		// Initialized before the try: the catch below also handles instantiation and
 		// deserialization failures, and the tenant cleanup after it must not read an
 		// undefined variable (which would escape $processJob and abort the whole batch,
@@ -906,6 +911,7 @@ component {
 			if (local.performOutcome.busy) {
 				// Another run holds the job's lease: wait for it without using up an attempt.
 				$deferBusyRun(jobRow = arguments.jobRow, claimToken = local.claimToken, performOutcome = local.performOutcome, clearTenant = local.hasTenantContext);
+				$finishJobAttempt(jobId = arguments.jobRow.id, attempt = local.attempt, outcome = "deferred");
 				local.result.skipped = true;
 				return local.result;
 			}
@@ -936,6 +942,7 @@ component {
 				$logFencedAttempt(jobId = arguments.jobRow.id, jobClass = arguments.jobRow.jobClass, outcome = "completed");
 				local.result.fenced = true;
 				local.result.error = "Job #arguments.jobRow.id# (#arguments.jobRow.jobClass#): Wheels.Job.Fenced, its claim was reaped before it completed";
+				$finishJobAttempt(jobId = arguments.jobRow.id, attempt = local.attempt, outcome = "fenced", error = local.result.error);
 			} else {
 				writeLog(
 					text = "Job '#arguments.jobRow.jobClass#' [#arguments.jobRow.id#] completed successfully",
@@ -943,6 +950,7 @@ component {
 					file = "wheels_jobs"
 				);
 				local.result.success = true;
+				$finishJobAttempt(jobId = arguments.jobRow.id, attempt = local.attempt, outcome = "completed");
 				$fireJobSuccess(
 					jobInstance = local.jobInstance,
 					performOutcome = local.performOutcome,
@@ -992,8 +1000,10 @@ component {
 				if (Len(local.claimToken) && Val(local.retryResult.recordCount ?: 0) == 0) {
 					fence.lost = true;
 					$logFencedAttempt(jobId = arguments.jobRow.id, jobClass = arguments.jobRow.jobClass, outcome = "failed, retry");
+					$finishJobAttempt(jobId = arguments.jobRow.id, attempt = local.currentAttempts, outcome = "fenced", error = e.message);
 				} else {
 					failure.recorded = true;
+					$finishJobAttempt(jobId = arguments.jobRow.id, attempt = local.currentAttempts, outcome = "retried", error = e.message);
 				}
 
 				writeLog(
@@ -1020,9 +1030,11 @@ component {
 				if (Len(local.claimToken) && Val(local.failResult.recordCount ?: 0) == 0) {
 					fence.lost = true;
 					$logFencedAttempt(jobId = arguments.jobRow.id, jobClass = arguments.jobRow.jobClass, outcome = "failed");
+					$finishJobAttempt(jobId = arguments.jobRow.id, attempt = local.currentAttempts, outcome = "fenced", error = e.message);
 				} else {
 					failure.recorded = true;
 					failure.isFinal = true;
+					$finishJobAttempt(jobId = arguments.jobRow.id, attempt = local.currentAttempts, outcome = "failed", error = e.message);
 				}
 
 				writeLog(
@@ -1217,6 +1229,10 @@ component {
 				local.countParams.queue = {value = arguments.queue, cfsqltype = "cf_sql_varchar"};
 			}
 			local.countResult = $jobsQuery(local.countSql, local.countParams, {datasource = variables.$datasource});
+			$deleteAttemptsForJobs(
+				jobWhereSql = "status = 'completed' AND completedAt < :cutoff" & (Len(arguments.queue) ? " AND queue = :queue" : ""),
+				params = local.countParams
+			);
 			$jobsQuery(local.sql, local.params, {datasource = variables.$datasource});
 			return local.countResult.cnt ?: 0;
 		} catch (any e) {
@@ -2293,6 +2309,159 @@ component {
 			return true;
 		} catch (any e) {
 			return false;
+		}
+	}
+
+	/**
+	 * Whether per-attempt job history is recorded: the jobsAttemptHistory setting (#4497), false
+	 * by default. When it is off nothing is written, no table is created and no extra query runs.
+	 */
+	public boolean function $jobAttemptHistoryEnabled() {
+		if (StructKeyExists(application, "wheels") && StructKeyExists(application.wheels, "jobsAttemptHistory")) {
+			return IsBoolean(application.wheels.jobsAttemptHistory) ? application.wheels.jobsAttemptHistory : false;
+		}
+		return false;
+	}
+
+	/**
+	 * Whether the opt-in wheels_job_attempts table exists, from the database's catalog.
+	 */
+	public boolean function $attemptsTableExists() {
+		return $jobSchema().hasTable("wheels_job_attempts");
+	}
+
+	/**
+	 * Create the opt-in wheels_job_attempts table when it is missing, like the other job tables.
+	 * Never inside an open transaction (DDL commits the caller's work on MySQL/Oracle) and never
+	 * when jobsAutoCreateTables is false — the history is then simply not recorded, with a
+	 * one-time log note naming `wheels jobs install --attempts`. Returns whether the table exists.
+	 */
+	public boolean function $ensureAttemptsTable() {
+		if (!$jobAttemptHistoryEnabled()) {
+			return false;
+		}
+		if ($attemptsTableExists()) {
+			return true;
+		}
+		if (!$jobSchema().autoCreateEnabled()) {
+			$warnAuxTableMissingOnce("wheels_job_attempts", "the per-attempt job history is not recorded (generate the migration with `wheels jobs install --attempts`)");
+			return false;
+		}
+		if (Len($outermostWheelsTransaction())) {
+			return false;
+		}
+		try {
+			local.dbType = $detectDatabaseType();
+			$jobsQuery($jobSchema().createTableSql(tableName = "wheels_job_attempts", dbType = local.dbType), {}, {datasource = variables.$datasource});
+			for (local.index in $jobSchema().attemptsTable().indexes) {
+				try {
+					$jobsQuery($jobSchema().indexSql(tableName = "wheels_job_attempts", indexName = local.index.name, dbType = local.dbType), {}, {datasource = variables.$datasource});
+				} catch (any indexError) {
+					// The index is a performance index: a failure to build it is not fatal.
+				}
+			}
+			writeLog(text = "Auto-created wheels_job_attempts table", type = "information", file = "wheels_jobs");
+		} catch (any e) {
+			if (!$attemptsTableExists()) {
+				writeLog(text = "Failed to auto-create wheels_job_attempts table: #e.message#", type = "error", file = "wheels_jobs");
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Open one wheels_job_attempts row for an attempt that was just claimed. Best-effort: history
+	 * never breaks job processing. A no-op when jobsAttemptHistory is off (no query, no table).
+	 * @jobId The claimed wheels_jobs row's id.
+	 * @attempt The attempt number (the claim's incremented wheels_jobs.attempts).
+	 */
+	public void function $startJobAttempt(required string jobId, required numeric attempt) {
+		if (!$jobAttemptHistoryEnabled()) {
+			return;
+		}
+		try {
+			if (!$ensureAttemptsTable()) {
+				return;
+			}
+			$jobsQuery(
+				"INSERT INTO wheels_job_attempts (jobId, attempt, claimedBy, startedAt) VALUES (:jobId, :attempt, :claimedBy, :startedAt)",
+				{
+					jobId = {value = arguments.jobId, cfsqltype = "cf_sql_varchar"},
+					attempt = {value = arguments.attempt, cfsqltype = "cf_sql_integer"},
+					claimedBy = {value = $jobHostName(), cfsqltype = "cf_sql_varchar"},
+					startedAt = {value = $now(), cfsqltype = "wheels_epoch"}
+				},
+				{datasource = variables.$datasource}
+			);
+		} catch (any e) {
+			writeLog(text = "Could not record the start of attempt #arguments.attempt# for job #arguments.jobId#: #e.message#", type = "error", file = "wheels_jobs");
+		}
+	}
+
+	/**
+	 * Finish the wheels_job_attempts row for (jobId, attempt) with its outcome and error. Outcomes:
+	 * completed, retried, failed, fenced, deferred (busy lease) or reaped. A fenced attempt's row
+	 * may already have been closed as reaped by the reaper that reclaimed the job, so it updates
+	 * that row too. Best-effort, and a no-op when jobsAttemptHistory is off.
+	 * @jobId The wheels_jobs row's id.
+	 * @attempt The attempt number the claim recorded.
+	 * @outcome One of completed, retried, failed, fenced, deferred, reaped.
+	 * @error The attempt's error message, when there was one.
+	 */
+	public void function $finishJobAttempt(required string jobId, required numeric attempt, required string outcome, string error = "") {
+		if (!$jobAttemptHistoryEnabled()) {
+			return;
+		}
+		try {
+			if (!$ensureAttemptsTable()) {
+				return;
+			}
+			local.where = "jobId = :jobId AND attempt = :attempt";
+			if (arguments.outcome == "fenced") {
+				local.where &= " AND (outcome IS NULL OR outcome = 'reaped')";
+			} else {
+				local.where &= " AND outcome IS NULL";
+			}
+			local.setError = "";
+			local.params = {
+				finishedAt = {value = $now(), cfsqltype = "wheels_epoch"},
+				outcome = {value = arguments.outcome, cfsqltype = "cf_sql_varchar"},
+				jobId = {value = arguments.jobId, cfsqltype = "cf_sql_varchar"},
+				attempt = {value = arguments.attempt, cfsqltype = "cf_sql_integer"}
+			};
+			if (Len(arguments.error)) {
+				local.setError = ", error = :error";
+				local.params.error = {value = Left(arguments.error, 1000), cfsqltype = "cf_sql_longvarchar"};
+			}
+			$jobsQuery(
+				"UPDATE wheels_job_attempts SET finishedAt = :finishedAt, outcome = :outcome#local.setError# WHERE #local.where#",
+				local.params,
+				{datasource = variables.$datasource}
+			);
+		} catch (any e) {
+			writeLog(text = "Could not record the end of attempt #arguments.attempt# for job #arguments.jobId#: #e.message#", type = "error", file = "wheels_jobs");
+		}
+	}
+
+	/**
+	 * Delete the wheels_job_attempts rows of the jobs a purge is about to delete, so history is
+	 * retained exactly as long as the job's own row. A no-op when the table does not exist.
+	 * @jobWhereSql The WHERE clause that selects the jobs being purged, over wheels_jobs.
+	 * @params The parameters that clause binds.
+	 */
+	public void function $deleteAttemptsForJobs(required string jobWhereSql, required struct params) {
+		if (!$attemptsTableExists()) {
+			return;
+		}
+		try {
+			$jobsQuery(
+				"DELETE FROM wheels_job_attempts WHERE jobId IN (SELECT id FROM wheels_jobs WHERE #arguments.jobWhereSql#)",
+				arguments.params,
+				{datasource = variables.$datasource}
+			);
+		} catch (any e) {
+			writeLog(text = "Could not purge wheels_job_attempts rows: #e.message#", type = "warning", file = "wheels_jobs");
 		}
 	}
 

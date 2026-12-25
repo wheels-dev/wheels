@@ -392,6 +392,29 @@ component extends="wheels.wheelstest.system.BaseSpec" {
 				expect(mod.$parseJobsArgs({arg1 = "install", force = "true"}).force).toBeTrue();
 			});
 
+			it("parses --attempts for install, off by default", () => {
+				expect(mod.$parseJobsArgs({arg1 = "install"}).attempts).toBeFalse();
+				expect(mod.$parseJobsArgs({arg1 = "install", attempts = "true"}).attempts).toBeTrue();
+			});
+
+			it("asks the server for the attempts table only with --attempts", () => {
+				var dir = variables.tempRoot & "/app/migrator/migrations";
+				if (directoryExists(dir)) {
+					for (var old in directoryList(dir, false, "path", "*_CreateWheelsJobTables.cfc")) {
+						fileDelete(old);
+					}
+				}
+				var plain = installModule("// plain");
+				plain.jobs(arg1 = "install");
+				expect(plain.$callLog().makeHttpRequest[1][1]).notToInclude("attempts=");
+				expect(printed(plain)).notToInclude("jobsAttemptHistory");
+
+				var withAttempts = installModule("// attempts");
+				withAttempts.jobs(arg1 = "install", attempts = "true", force = "true");
+				expect(withAttempts.$callLog().makeHttpRequest[1][1]).toInclude("attempts=true");
+				expect(printed(withAttempts)).toInclude("jobsAttemptHistory = true");
+			});
+
 			it("writes the migration the server generates, once, and rewrites it in place with --force", () => {
 				var dir = variables.tempRoot & "/app/migrator/migrations";
 				if (directoryExists(dir)) {

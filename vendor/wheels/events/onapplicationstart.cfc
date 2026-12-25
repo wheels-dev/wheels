@@ -365,6 +365,11 @@ component {
 		// Background-job tables: true creates and upgrades them automatically at runtime; false
 		// leaves them to the app's own migration (`wheels jobs install`), for multi-server apps.
 		application.$wheels.jobsAutoCreateTables = true;
+		// Per-attempt job history (#4497): false (default) records nothing and creates no table;
+		// true writes one wheels_job_attempts row per attempt (started at claim, finished with
+		// its outcome) on the worker path and processQueue(). The table is created on first use,
+		// or by the migration `wheels jobs install --attempts` writes.
+		application.$wheels.jobsAttemptHistory = false;
 		// A background job that has heartbeated is reclaimed once its heartbeats stop for this many
 		// seconds, even inside its timeout (0 = off; minimum 30). A job's this.heartbeatGrace wins.
 		application.$wheels.jobsHeartbeatGraceSeconds = 300;

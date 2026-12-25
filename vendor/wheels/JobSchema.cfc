@@ -30,10 +30,12 @@ component {
 	}
 
 	/**
-	 * The job tables, in creation order.
+	 * The job tables, in creation order. The opt-in per-attempt history table (#4497) is not
+	 * included unless asked for: it is created on first use only while jobsAttemptHistory is on,
+	 * and `wheels jobs install --attempts` includes it in the migration.
 	 */
-	public array function tables() {
-		return [
+	public array function tables(boolean includeAttempts = false) {
+		local.tables = [
 			{
 				name = "wheels_jobs",
 				columns = [
@@ -116,13 +118,42 @@ component {
 				indexes = []
 			}
 		];
+		if (arguments.includeAttempts) {
+			ArrayAppend(local.tables, attemptsTable());
+		}
+		return local.tables;
+	}
+
+	/**
+	 * The opt-in per-attempt history table (#4497): one row per attempt, opened when the attempt
+	 * is claimed (startedAt) and finished when it ends (finishedAt, outcome, error). The outcome
+	 * is one of completed, retried, failed, fenced, deferred (busy lease) or reaped. (jobId,
+	 * attempt) is not unique: a deferred attempt hands its attempt number back, so the next claim
+	 * of the same job can reuse it.
+	 */
+	public struct function attemptsTable() {
+		return {
+			name = "wheels_job_attempts",
+			columns = [
+				{name = "jobId", type = "string", limit = 36, nullable = false},
+				{name = "attempt", type = "integer", nullable = false},
+				{name = "claimedBy", type = "string", limit = 128, nullable = true},
+				{name = "startedAt", type = "datetime", nullable = true},
+				{name = "finishedAt", type = "datetime", nullable = true},
+				{name = "outcome", type = "string", limit = 20, nullable = true},
+				{name = "error", type = "text", nullable = true}
+			],
+			indexes = [
+				{name = "idx_wjobatt_job", columns = "jobId,attempt", unique = false, optional = true}
+			]
+		};
 	}
 
 	/**
 	 * One table's definition.
 	 */
 	public struct function tableDef(required string name) {
-		for (local.t in tables()) {
+		for (local.t in tables(includeAttempts = true)) {
 			if (CompareNoCase(local.t.name, arguments.name) == 0) {
 				return local.t;
 			}
@@ -369,7 +400,7 @@ component {
 	 * table, or tops up one that auto-create already built (adding only its missing columns and
 	 * indexes), so running it on any existing install is safe and running it twice changes nothing.
 	 */
-	public string function migrationSource() {
+	public string function migrationSource(boolean includeAttempts = false) {
 		local.nl = Chr(10);
 		local.lines = [];
 		ArrayAppend(local.lines, "/**");
@@ -378,6 +409,11 @@ component {
 		ArrayAppend(local.lines, " * Creates each job table, or adds what an existing one is missing: tables that Wheels created");
 		ArrayAppend(local.lines, " * automatically are adopted, and running it again changes nothing. With this migration applied,");
 		ArrayAppend(local.lines, " * set(jobsAutoCreateTables = false) so servers never change the job tables at startup.");
+		if (arguments.includeAttempts) {
+			ArrayAppend(local.lines, " *");
+			ArrayAppend(local.lines, " * Includes the opt-in wheels_job_attempts history table (`wheels jobs install --attempts`):");
+			ArrayAppend(local.lines, " * set(jobsAttemptHistory = true) to record one row per attempt.");
+		}
 		ArrayAppend(local.lines, " *");
 		ArrayAppend(local.lines, " * down() drops the job tables, including ones this migration adopted rather than created, and");
 		ArrayAppend(local.lines, " * every job in them.");
@@ -398,7 +434,7 @@ component {
 		ArrayAppend(local.lines, "");
 		ArrayAppend(local.lines, "	function up() {");
 		ArrayAppend(local.lines, "		var schema = new wheels.JobSchema(datasource = $migratorDataSource(), credentials = $migratorDataSourceCredentials());");
-		for (local.t in tables()) {
+		for (local.t in tables(includeAttempts = arguments.includeAttempts)) {
 			ArrayAppend(local.lines, "");
 			ArrayAppend(local.lines, "		if (!schema.hasTable(""#local.t.name#"")) {");
 			ArrayAppend(local.lines, "			local.t = createTable(name = ""#local.t.name#"", id = false);");
@@ -457,7 +493,7 @@ component {
 		ArrayAppend(local.lines, "");
 		ArrayAppend(local.lines, "	function down() {");
 		ArrayAppend(local.lines, "		var schema = new wheels.JobSchema(datasource = $migratorDataSource(), credentials = $migratorDataSourceCredentials());");
-		local.reversed = tables();
+		local.reversed = tables(includeAttempts = arguments.includeAttempts);
 		for (local.n = ArrayLen(local.reversed); local.n >= 1; local.n--) {
 			ArrayAppend(local.lines, "		if (schema.hasTable(""#local.reversed[local.n].name#"")) {");
 			ArrayAppend(local.lines, "			dropTable(""#local.reversed[local.n].name#"");");
