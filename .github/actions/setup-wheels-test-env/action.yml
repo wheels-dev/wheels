@@ -100,8 +100,9 @@ runs:
           fi
         done
 
-        # Build classpath and install Chromium + system deps
-        CP=$(ls ~/.wheels/browser/lib/*.jar | tr '\n' ':')
+        # Build the classpath from the manifest's own entries: a restored cache can hold another
+        # version's JARs, and two Playwright driver bundles on one classpath fail to start.
+        CP=$(jq -r '.classpath[].filename' vendor/wheels/browser-manifest.json | sed "s#^#$HOME/.wheels/browser/lib/#" | tr '\n' ':')
         java -cp "$CP" com.microsoft.playwright.CLI install --with-deps chromium
 
     - name: Download SQLite JDBC driver
