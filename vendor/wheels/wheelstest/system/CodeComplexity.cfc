@@ -43,6 +43,14 @@ component output="false" {
 	variables.urlProtocol = "://";
 	variables.lineComment = "//[^" & variables.bs & "r" & variables.bs & "n]*";
 	variables.tagComment = "<!---.*?--->";
+	// Token search used by $mask(): tag comment, <script> block, line comment,
+	// block comment, string literal. "<" is concatenated (Lucee parses a
+	// literal "<cf" inside a string as a tag; the same reason tagDecision
+	// concatenates).
+	variables.maskToken = "<" & "!---|<" & "script|//|/" & variables.bs & "*|[""']";
+	// The '#' of a #expr# interpolation: a literal "#" in a CFML string would
+	// start interpolation, so build it with Chr().
+	variables.hashChar = Chr(35);
 
 	/**
 	 * Analyze every .cfc/.cfm under `root` and return:
@@ -102,16 +110,135 @@ component output="false" {
 
 	/** Cyclomatic complexity of a whole source body (1 + decision points). */
 	public numeric function $cyclomatic(required string text) {
-		local.cleaned = $stripComments(arguments.text);
+		local.cleaned = $mask(arguments.text);
 		return 1 + arrayLen(reMatchNoCase(variables.scriptDecision, local.cleaned))
 			+ arrayLen(reMatchNoCase(variables.tagDecision, local.cleaned));
 	}
 
 	/** Count named functions (script `function name(` + tag `cffunction name=`). */
 	public numeric function $countFunctions(required string text) {
-		local.cleaned = $stripComments(arguments.text);
+		local.cleaned = $mask(arguments.text);
 		return arrayLen(reMatchNoCase(variables.scriptFn, local.cleaned))
 			+ arrayLen(reMatchNoCase(variables.tagFn, local.cleaned));
+	}
+
+	/**
+	 * Blank comments, string literals and script blocks with a space, so the
+	 * decision and function patterns never match inside them. Mirrors the
+	 * single-pass scanner in tools/code-quality/cfml-complexity.py:
+	 *   - a `function name(` inside a string literal (e.g. the generated
+	 *     migration source's `function up() {`) is not a function;
+	 *   - JavaScript `function name(` inside a script block in a .cfm
+	 *     template is not a CFML function (it can never be instrumented);
+	 *   - `if`/`and`/`or` inside a comment, string or script block are not
+	 *     decisions.
+	 * A regex cascade cannot get the order right (a `/*` inside a string must
+	 * not open a block comment; an apostrophe inside a comment must not open a
+	 * single-quoted string; a `#expr#` interpolation in a double-quoted string
+	 * may contain nested string literals), so this scans token by token.
+	 */
+	public string function $mask(required string text) {
+		local.text = arguments.text;
+		local.len = Len(local.text);
+		local.out = [];
+		local.pos = 1;
+		while (local.pos <= local.len) {
+			local.m = reFindNoCase(variables.maskToken, local.text, local.pos);
+			if (local.m == 0) {
+				arrayAppend(local.out, Mid(local.text, local.pos, local.len - local.pos + 1));
+				break;
+			}
+			if (local.m > local.pos) {
+				arrayAppend(local.out, Mid(local.text, local.pos, local.m - local.pos));
+			}
+			local.end = $maskTokenEnd(local.text, local.m);
+			arrayAppend(local.out, " ");
+			local.pos = local.end;
+		}
+		return ArrayToList(local.out, "");
+	}
+
+	/**
+	 * The position just past the token that starts at `start` (1-based):
+	 * a tag/line/block comment, a script block, or a string literal.
+	 */
+	private numeric function $maskTokenEnd(required string text, required numeric start) {
+		local.ch = Mid(arguments.text, arguments.start, 1);
+		local.len = Len(arguments.text);
+		if (local.ch == "<" && LCase(Mid(arguments.text, arguments.start, 4)) == "<!---") {
+			local.close = Find("--->", arguments.text, arguments.start + 5);
+			return local.close ? local.close + 4 : local.len + 1;
+		}
+		if (local.ch == "<" && LCase(Mid(arguments.text, arguments.start, 7)) == "<script") {
+			local.close = FindNoCase("</script", arguments.text, arguments.start + 7);
+			if (local.close == 0) {
+				return local.len + 1;
+			}
+			local.gt = Find(">", arguments.text, local.close);
+			return local.gt ? local.gt + 1 : local.len + 1;
+		}
+		if (local.ch == "/" && Mid(arguments.text, arguments.start + 1, 1) == "/") {
+			local.close = Find(Chr(10), arguments.text, arguments.start + 2);
+			return local.close ? local.close : local.len + 1;
+		}
+		if (local.ch == "/" && Mid(arguments.text, arguments.start + 1, 1) == "*") {
+			local.close = Find("*/", arguments.text, arguments.start + 2);
+			return local.close ? local.close + 2 : local.len + 1;
+		}
+		if (local.ch == '"' || local.ch == "'") {
+			return $maskStringEnd(arguments.text, arguments.start);
+		}
+		return arguments.start + 1;
+	}
+
+	/**
+	 * The position just past the string literal whose opening quote is at `start`.
+	 * CFML's only string escape is doubling the quote; a `#expr#` interpolation
+	 * in a double-quoted string may contain nested string literals.
+	 */
+	private numeric function $maskStringEnd(required string text, required numeric start) {
+		local.len = Len(arguments.text);
+		local.q = Mid(arguments.text, arguments.start, 1);
+		local.j = arguments.start + 1;
+		while (local.j <= local.len) {
+			local.jc = Mid(arguments.text, local.j, 1);
+			if (local.q == '"' && local.jc == variables.hashChar) {
+				if (Mid(arguments.text, local.j + 1, 1) == variables.hashChar) {
+					local.j += 2;
+					continue;
+				}
+				local.j = $maskInterpolationEnd(arguments.text, local.j);
+				continue;
+			}
+			if (local.jc == local.q) {
+				if (Mid(arguments.text, local.j + 1, 1) == local.q) {
+					local.j += 2;
+					continue;
+				}
+				local.j += 1;
+				break;
+			}
+			local.j += 1;
+		}
+		return local.j;
+	}
+
+	/** The position just past the `#expr#` interpolation whose opening # is at `start`. */
+	private numeric function $maskInterpolationEnd(required string text, required numeric start) {
+		local.len = Len(arguments.text);
+		local.k = arguments.start + 1;
+		while (local.k <= local.len) {
+			local.kc = Mid(arguments.text, local.k, 1);
+			if (local.kc == variables.hashChar) {
+				return local.k + 1;
+			}
+			if (local.kc == '"' || local.kc == "'") {
+				local.k = $maskStringEnd(arguments.text, local.k);
+				continue;
+			}
+			local.k += 1;
+		}
+		return local.k;
 	}
 
 	/** Strip CFML comments (tag <!--- --->, block / * * /, line //). */

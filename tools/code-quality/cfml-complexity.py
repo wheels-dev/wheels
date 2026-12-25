@@ -49,6 +49,111 @@ CLOSURE_FN = re.compile(r'\bvariables\s*\.\s*\$?([A-Za-z_$][\w$]*)\s*=\s*functio
 EXCLUDE_DIRS = {'tests', 'rocketunit_tests'}
 
 
+def _blank(s):
+    """Replace every character except newlines with a space.
+
+    Same length and same line count as the input, so offsets and line numbers
+    read off the masked text are true offsets/lines in the source.
+    """
+    return ''.join('\n' if c == '\n' else ' ' for c in s)
+
+
+def _mask(text):
+    """Blank comments, string literals and <script> blocks with same-length spaces
+    (newlines kept), so function patterns and decision points never match inside
+    them and line numbers stay true.
+
+    Mirrors cfml-coverage.py's single-pass scanner: a regex cascade cannot get the
+    order right (`/*` inside a string must not open a block comment; an apostrophe
+    inside a comment must not open a single-quoted string; a `#expr#` interpolation
+    inside a double-quoted string may contain nested string literals). Without it
+    the parser invented functions from string literals (the generated migration
+    source's `function up() {` became `JobSchema.up`) and counted JavaScript
+    functions inside `<script>` blocks in .cfm templates (which can never be
+    server-instrumented).
+    """
+    out = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ''
+        # <script> ... </script> blocks in .cfm templates: plain JS, not CFML.
+        if ch == '<' and text[i:i + 7].lower() == '<script':
+            m = re.match(r'<script\b[^>]*>.*?</script\s*>', text[i:], re.I | re.S)
+            if m:
+                end = i + m.end()
+                out.append(_blank(text[i:end]))
+                i = end
+                continue
+        # tag comment <!--- ... --->
+        if ch == '<' and text.startswith('<!---', i):
+            end = text.find('--->', i + 5)
+            end = n if end < 0 else end + 4
+            out.append(_blank(text[i:end]))
+            i = end
+            continue
+        # line comment // ...
+        if ch == '/' and nxt == '/':
+            end = text.find('\n', i)
+            end = n if end < 0 else end
+            out.append(_blank(text[i:end]))
+            i = end
+            continue
+        # block comment /* ... */
+        if ch == '/' and nxt == '*':
+            end = text.find('*/', i + 2)
+            end = n if end < 0 else end + 2
+            out.append(_blank(text[i:end]))
+            i = end
+            continue
+        # strings: both quote styles; CFML's only string escape is DOUBLING the
+        # quote, so a backslash is ordinary content. Double-quoted strings also
+        # support #expr# interpolation, which may contain nested string literals.
+        if ch == '"' or ch == "'":
+            quote = ch
+            j = i + 1
+            while j < n:
+                if quote == '"' and text[j] == '#':
+                    if j + 1 < n and text[j + 1] == '#':
+                        j += 2
+                        continue
+                    k = j + 1
+                    while k < n:
+                        ck = text[k]
+                        if ck == '#':
+                            k += 1
+                            break
+                        if ck == '"' or ck == "'":
+                            q = ck
+                            k += 1
+                            while k < n:
+                                if text[k] == q:
+                                    if k + 1 < n and text[k + 1] == q:
+                                        k += 2
+                                        continue
+                                    k += 1
+                                    break
+                                k += 1
+                            continue
+                        k += 1
+                    j = k
+                    continue
+                if text[j] == quote:
+                    if j + 1 < n and text[j + 1] == quote:
+                        j += 2
+                        continue
+                    j += 1
+                    break
+                j += 1
+            out.append(_blank(text[i:j]))
+            i = j
+            continue
+        out.append(ch)
+        i += 1
+    return ''.join(out)
+
+
 def strip_comments(s):
     s = TAG_COMMENT.sub('', s)
     s = BLOCK_COMMENT.sub('', s)
@@ -88,29 +193,39 @@ def _brace_body(text, open_idx):
     return None
 
 
-def extract_functions(text):
+def extract_functions(masked, original=None):
+    """Find functions in `masked` (comments/strings/<script> blanked) and return
+    (name, body, line) with true source line numbers.
+
+    Tag-based `<cffunction name="...">` is matched on the original text: the
+    masked text blanks the attribute value, so `name` would match the next
+    attribute instead. Matches that start inside a masked region are skipped.
+    """
+    original = masked if original is None else original
     out = []
-    for m in SCRIPT_FN.finditer(text):
-        body = _brace_body(text, m.start())
+    for m in SCRIPT_FN.finditer(masked):
+        body = _brace_body(masked, m.start())
         if body is not None:
-            out.append((m.group(1), body, text.count('\n', 0, m.start()) + 1))
-    for m in CLOSURE_FN.finditer(text):
-        body = _brace_body(text, m.end())
+            out.append((m.group(1), body, masked.count('\n', 0, m.start()) + 1))
+    for m in CLOSURE_FN.finditer(masked):
+        body = _brace_body(masked, m.end())
         if body is not None:
-            out.append((m.group(1), body, text.count('\n', 0, m.start()) + 1))
-    for m in TAG_FN.finditer(text):
-        close = re.search(r'</cffunction\b', text[m.end():], re.I)
+            out.append((m.group(1), body, masked.count('\n', 0, m.start()) + 1))
+    for m in TAG_FN.finditer(original):
+        if m.start() < len(masked) and masked[m.start()] == ' ':
+            continue
+        close = re.search(r'</cffunction\b', masked[m.end():], re.I)
         if close:
-            body = text[m.end():m.end() + close.start()]
-            out.append((m.group(1), body, text.count('\n', 0, m.start()) + 1))
+            body = masked[m.end():m.end() + close.start()]
+            out.append((m.group(1), body, masked.count('\n', 0, m.start()) + 1))
     return out
 
 
 def analyze_file(path):
     with open(path, 'r', encoding='utf-8', errors='replace') as fh:
         text = fh.read()
-    cleaned = strip_comments(text)
-    funcs = extract_functions(cleaned)
+    masked = _mask(text)
+    funcs = extract_functions(masked, text)
     results = []
     for name, body, line in funcs:
         results.append({
@@ -120,7 +235,7 @@ def analyze_file(path):
     if not results:
         results.append({
             'file': path, 'function': '<template>', 'line': 1,
-            'loc': cleaned.count('\n') + 1, 'complexity': cyclomatic(cleaned),
+            'loc': masked.count('\n') + 1, 'complexity': cyclomatic(masked),
         })
     return results
 

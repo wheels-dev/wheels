@@ -10,6 +10,7 @@ on:
     paths:
       - 'vendor/wheels/**'
       - 'cli/lucli/**'
+      - 'tools/code-quality/**'
   push:
     branches: [develop, main]
 
@@ -30,3 +31,5 @@ jobs:
         run: |
           python3 tools/code-quality/cfml-complexity.py cli/lucli \
             --gate 30 --baseline tools/code-quality/baseline-cli.json
+      - name: Parser unit checks
+        run: python3 tools/code-quality/test_cfml_complexity.py

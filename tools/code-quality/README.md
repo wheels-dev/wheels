@@ -31,7 +31,22 @@ python3 tools/code-quality/cfml-complexity.py vendor/wheels --baseline write > t
 
 # gate (used by .github/workflows/code-quality.yml)
 python3 tools/code-quality/cfml-complexity.py vendor/wheels --gate 30 --baseline tools/code-quality/baseline.json
+
+# parser unit checks (also run by the workflow)
+python3 tools/code-quality/test_cfml_complexity.py
 ```
+
+The parser masks comments, string literals and `<script>` blocks before
+extracting functions (single-pass scanner, like `cfml-coverage.py`'s), and
+reports true source line numbers: a `function name(` inside a string literal
+(the generated migration source's `function up() {`) or a JavaScript function
+inside a `<script>` block in a `.cfm` template is not a CFML function, and
+decision words inside strings/comments/script blocks do not count. The
+in-framework copy at `vendor/wheels/wheelstest/system/CodeComplexity.cfc`
+(the debug bar's Complexity panel) mirrors the same masking — keep the two in
+step. `baseline.json` / `baseline-cli.json` ids are `<file>:<line>:<function>`
+with true line numbers; the gate matches by `(file, function)`, so line shifts
+elsewhere in a file do not fail it.
 
 Coverage for CRAP is not yet wired — Wheels' `CoverageService.cfc` is a no-op
 stub, so `--coverage` is currently a sensitivity input, not a measured value.
