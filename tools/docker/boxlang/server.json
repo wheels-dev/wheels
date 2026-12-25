@@ -18,8 +18,5 @@
 			"libDirs":"tools/docker/boxlang/lib",
 			"serverHomeDirectory":".engine/boxlang"
 	},
-	"cfconfigFile":"CFConfig.json",
-	"JVM":{
-        "javaVersion":"openjdk21"
-    }
+	"cfconfigFile":"CFConfig.json"
 }
