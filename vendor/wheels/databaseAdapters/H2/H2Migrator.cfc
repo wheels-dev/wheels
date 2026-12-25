@@ -74,8 +74,12 @@ component extends="wheels.databaseAdapters.Abstract" {
 			}
 		}
 
-		// H2 requires a constraint regardless of the number of primarykeys
-		local.sql = local.sql & ",#Chr(13)##Chr(10)# " & primaryKeyConstraint(argumentCollection = arguments);
+		// A table with no primary key gets no PRIMARY KEY clause: `PRIMARY KEY ()` is a syntax
+		// error, and H2 allows a table without one (the job attempt-history table, #4497). With
+		// a primary key (single or composite) the constraint clause is emitted as before.
+		if (ArrayLen(arguments.primaryKeys)) {
+			local.sql = local.sql & ",#Chr(13)##Chr(10)# " & primaryKeyConstraint(argumentCollection = arguments);
+		}
 
 		// define the foreign keys
 		local.iEnd = ArrayLen(arguments.foreignKeys);

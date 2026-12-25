@@ -554,6 +554,14 @@ component extends="wheels.WheelsTest" {
                     expect(sql).toInclude('"TITLE" VARCHAR');
                 });
 
+                it("createTable() omits the PRIMARY KEY constraint when there are no primary keys (##4497)", () => {
+                    adapter.identifierCase = "upper";
+                    var col = new wheels.migrator.ColumnDefinition(adapter = adapter, name = "jobId", type = "string");
+                    var sql = adapter.createTable(name = "wheels_job_attempts", columns = [col]);
+                    expect(sql).notToInclude("PRIMARY KEY ()");
+                    expect(sql).toInclude('"JOBID" VARCHAR');
+                });
+
                 it("routes rename/change/drop DDL through the quoted identifiers", () => {
                     adapter.identifierCase = "upper";
                     var col = new wheels.migrator.ColumnDefinition(adapter = adapter, name = "title", type = "string");
