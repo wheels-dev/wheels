@@ -71,7 +71,7 @@ jobs:
           - engine: boxlang
             port: 60001
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       # The commandbox base image ships a Docker HEALTHCHECK that GETs
       # HEALTHCHECK_URI (`/`) every 20s. That request would be the cold first

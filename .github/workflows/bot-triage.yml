@@ -29,7 +29,7 @@ jobs:
       WHEELS_CI: "true"
     steps:
       - name: Checkout develop
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: develop
           fetch-depth: 1

@@ -34,7 +34,7 @@ jobs:
     name: "Launcher selects Java 21+"
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Test the launcher's Java resolution (fake JDKs)
         run: bash tools/test-linux-launcher-java.sh

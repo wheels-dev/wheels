@@ -28,6 +28,6 @@ jobs:
     name: Republish guard fixtures
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Test the republish guard
         run: python3 tools/ci/test_release_republish_guard.py

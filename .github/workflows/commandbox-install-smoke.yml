@@ -112,7 +112,7 @@ jobs:
           }
           git --version
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Assert the export-ignored paths actually checked out
         run: |

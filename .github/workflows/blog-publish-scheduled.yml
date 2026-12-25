@@ -41,7 +41,7 @@ jobs:
       # do not), which is what makes the blog deploy and the announce
       # workflow fire after the publish PR merges.
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
           token: ${{ steps.app-token.outputs.token }}

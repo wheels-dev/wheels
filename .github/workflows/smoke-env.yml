@@ -54,7 +54,7 @@ jobs:
       # not a secret, the CI app is throwaway.
       SMOKE_RELOAD_PASSWORD: "wheels-dev"
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       # Must run before the server boots: the app cold-boots directly into the
       # matrix environment (in-place reload does not re-read environment.cfm).
@@ -113,7 +113,7 @@ jobs:
       # keeps working. Job-level so every `docker compose` call layers it.
       COMPOSE_FILE: compose.yml:compose.ci.yml
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       # Must run before `docker compose up`: config/environment.cfm reaches the
       # container through the ./:/wheels-test-suite bind mount and is read once

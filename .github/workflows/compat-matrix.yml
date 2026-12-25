@@ -159,7 +159,7 @@ jobs:
       PORT_boxlang: 60001
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       # Oracle's download host has answered 502 under load (#4691). Cache the
       # driver keyed by the pinned URL version (artifact only: the Oracle JDBC
@@ -778,7 +778,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Read pinned engine version
         id: engine
@@ -846,7 +846,7 @@ jobs:
       grid: ${{ steps.matrix.outputs.grid }}
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Download all test result artifacts
         uses: actions/download-artifact@v8

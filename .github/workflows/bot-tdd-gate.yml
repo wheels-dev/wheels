@@ -42,7 +42,7 @@ jobs:
 
       - name: Checkout
         if: steps.classify.outputs.is_bot == 'true' && steps.classify.outputs.is_docs == 'false'
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
