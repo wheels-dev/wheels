@@ -609,7 +609,8 @@ component extends="modules.BaseModule" {
 			.option(name = "format", default = "table", description = "status, enqueue, drain and resume: output format, table or json")
 			.option(name = "wait", default = "", type = "any", description = "drain only: after draining, wait until this server has no running jobs (--wait = up to 600 seconds, --wait=<seconds> for another limit). Exits with an error if jobs are still running at the limit")
 			.option(name = "expires", default = 3600, type = "numeric", description = "drain only: seconds until the drain lifts itself if nothing resumes it. 0 = until wheels jobs resume")
-			.flag(name = "force", default = false, description = "install only: overwrite the jobs migration this command wrote before");
+			.flag(name = "force", default = false, description = "install only: overwrite the jobs migration this command wrote before")
+			.flag(name = "attempts", default = false, description = "install only: also include the opt-in wheels_job_attempts history table (set jobsAttemptHistory = true to record it)");
 	}
 
 	private any function dbArgSpec() {
@@ -5953,7 +5954,8 @@ component extends="modules.BaseModule" {
 			at = trim(parsed.at),
 			wait = $jobsWaitSeconds(trim(parsed.wait)),
 			expires = parsed.expires,
-			force = parsed.force
+			force = parsed.force,
+			attempts = parsed.attempts
 		};
 		if (!len(opts.action)) {
 			opts.action = "status";
@@ -6038,7 +6040,7 @@ component extends="modules.BaseModule" {
 				);
 			default:
 				out("Unknown jobs action: #opts.action#", "red");
-				out("Usage: wheels jobs [work|status|enqueue <JobName>|drain|resume|tick|install [--force]] [--queue=<names>] [--interval=<seconds>] [--max-jobs=<n>] [--stop-when-empty] [--quiet] [--job-timeout=<seconds>] [--wait[=<seconds>]] [--expires=<seconds>] [--format=table|json]");
+				out("Usage: wheels jobs [work|status|enqueue <JobName>|drain|resume|tick|install [--force] [--attempts]] [--queue=<names>] [--interval=<seconds>] [--max-jobs=<n>] [--stop-when-empty] [--quiet] [--job-timeout=<seconds>] [--wait[=<seconds>]] [--expires=<seconds>] [--format=table|json]");
 				throw(type = "Wheels.InvalidArguments", message = "Unknown jobs action: #opts.action#");
 		}
 	}
@@ -6153,7 +6155,7 @@ component extends="modules.BaseModule" {
 		);
 		var httpResult = "";
 		try {
-			httpResult = makeHttpRequest("#$serverUrlBase(serverPort)#/wheels/cli?command=jobsInstallSource&format=json");
+			httpResult = makeHttpRequest("#$serverUrlBase(serverPort)#/wheels/cli?command=jobsInstallSource&format=json" & (arguments.opts.attempts ? "&attempts=true" : ""));
 		} catch (any httpErr) {
 			throw(
 				type    = "Wheels.Cli.CommandFailed",
@@ -6190,6 +6192,10 @@ component extends="modules.BaseModule" {
 		out("     It creates the job tables, or adds what existing ones are missing.");
 		out("  2. In config/settings.cfm: set(jobsAutoCreateTables = false)");
 		out("     so servers never change the job tables at startup.");
+		if (arguments.opts.attempts) {
+			out("  3. To record one row per job attempt, also set(jobsAttemptHistory = true)");
+			out("     The migration includes the opt-in wheels_job_attempts table.");
+		}
 		return "";
 	}
 

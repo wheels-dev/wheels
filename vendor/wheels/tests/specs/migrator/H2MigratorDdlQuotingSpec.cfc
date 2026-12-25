@@ -55,6 +55,24 @@ component extends="wheels.WheelsTest" {
 				}
 			});
 
+			it("creates a table with no primary key (the attempts history table, ##4497)", () => {
+				var name = "dbm_h2_ddlq_nopk";
+				try {
+					var t = migration.createTable(name = name, force = true);
+					t.string(columnNames = "jobId", limit = 36, allowNull = false);
+					t.integer(columnNames = "attempt", allowNull = false);
+					t.string(columnNames = "outcome", limit = 20);
+					t.create();
+					var info = g.$dbinfo(datasource = application.wheels.dataSourceName, type = "tables");
+					expect(ListFindNoCase(ValueList(info.table_name), name)).toBeGT(0, "a primary-key-less table must be creatable on H2");
+				} finally {
+					try {
+						migration.dropTable(name);
+					} catch (any e) {
+					}
+				}
+			});
+
 			it("resolves an existing unquoted schema through the quoted fold-case names", () => {
 				var name = "dbm_h2_ddlq_legacy";
 				var renamed = "dbm_h2_ddlq_legacy_renamed";

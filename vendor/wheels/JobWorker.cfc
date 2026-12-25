@@ -215,6 +215,10 @@ component {
 		};
 		// The timeout the claim recorded (the job's own, with per-job timeouts), else this poll's.
 		local.jobTimeout = StructKeyExists(arguments.row, "timeout") ? arguments.row.timeout : arguments.timeout;
+		// Per-attempt history (#4497): open one row for this attempt now that the claim is ours.
+		// A no-op when jobsAttemptHistory is off (no query, no table).
+		local.attempt = Val(arguments.row.attempts) + 1;
+		$jobBridge().$startJobAttempt(jobId = arguments.row.id, attempt = local.attempt);
 		local.processResult = $executeJob(jobRow = local.jobRow, timeout = local.jobTimeout);
 		arguments.result.jobId = arguments.row.id;
 		arguments.result.jobClass = arguments.row.jobClass;
@@ -232,6 +236,7 @@ component {
 				delaySeconds = local.processResult.retryInSeconds,
 				leaseName = local.processResult.leaseName
 			);
+			$jobBridge().$finishJobAttempt(jobId = arguments.row.id, attempt = local.attempt, outcome = "deferred");
 			arguments.result.skipped = true;
 			arguments.result.deferred = true;
 			return arguments.result;
@@ -241,16 +246,25 @@ component {
 			// was rejected, and retrying it would requeue the attempt that replaced it.
 			arguments.result.fenced = true;
 			arguments.result.error = local.processResult.error;
+			$jobBridge().$finishJobAttempt(jobId = arguments.row.id, attempt = local.attempt, outcome = "fenced", error = local.processResult.error);
 			return arguments.result;
 		}
 		if (local.processResult.success) {
 			this.jobsProcessed++;
 			arguments.result.success = true;
+			$jobBridge().$finishJobAttempt(jobId = arguments.row.id, attempt = local.attempt, outcome = "completed");
 			return arguments.result;
 		}
 		this.jobsFailed++;
 		arguments.result.error = local.processResult.error;
 		arguments.result.fenced = $recordFailedAttempt(jobRow = local.jobRow, processResult = local.processResult);
+		local.failureOutcome = "retried";
+		if (arguments.result.fenced) {
+			local.failureOutcome = "fenced";
+		} else if (local.attempt > Val(arguments.row.maxRetries)) {
+			local.failureOutcome = "failed";
+		}
+		$jobBridge().$finishJobAttempt(jobId = arguments.row.id, attempt = local.attempt, outcome = local.failureOutcome, error = local.processResult.error);
 		return arguments.result;
 	}
 
@@ -343,6 +357,7 @@ component {
 
 			local.currentAttempts = Val(local.row.attempts);
 			local.maxRetries = Val(local.row.maxRetries);
+			local.reapMessage = "Job timed out after #local.rowTimeout# seconds";
 
 			// Optimistic requeue guarded by (a) the attempts value we just read — every $claimJob
 			// bumps attempts, so a finish or re-claim between SELECT and UPDATE matches 0 rows —
@@ -351,10 +366,11 @@ component {
 			if (!$jobIsIdempotent(local.row.jobClass)) {
 				// this.idempotent = false: never run it a second time. The reaped attempt may have
 				// done some or all of its work, so it ends 'interrupted' instead of being retried.
+				local.reapMessage = "Job timed out after #local.rowTimeout# seconds and is not idempotent, so it was not retried";
 				local.won = $markInterrupted(
 					jobId = local.row.id,
 					jobClass = local.row.jobClass,
-					errorMessage = "Job timed out after #local.rowTimeout# seconds and is not idempotent, so it was not retried",
+					errorMessage = local.reapMessage,
 					expectedAttempts = local.currentAttempts,
 					staleCutoff = local.rowCutoff
 				);
@@ -362,21 +378,24 @@ component {
 				if (local.won > 0) {
 					$fireReapedFailure(
 						row = local.row,
-						message = "Job timed out after #local.rowTimeout# seconds and is not idempotent, so it was not retried"
+						message = local.reapMessage
 					);
 				}
 			} else if (local.currentAttempts <= local.maxRetries) {
 				// Reschedule for retry
-				local.won = $scheduleRetry(local.row.id, local.currentAttempts, local.row.jobClass, local.maxRetries, "Job timed out after #local.rowTimeout# seconds", local.currentAttempts, local.rowCutoff);
+				local.won = $scheduleRetry(local.row.id, local.currentAttempts, local.row.jobClass, local.maxRetries, local.reapMessage, local.currentAttempts, local.rowCutoff);
 			} else {
 				// Exhausted retries
-				local.won = $markFailed(local.row.id, local.row.jobClass, local.maxRetries, "Job timed out after #local.rowTimeout# seconds (max retries exhausted)", local.currentAttempts, local.rowCutoff);
+				local.reapMessage = "Job timed out after #local.rowTimeout# seconds (max retries exhausted)";
+				local.won = $markFailed(local.row.id, local.row.jobClass, local.maxRetries, local.reapMessage, local.currentAttempts, local.rowCutoff);
 				if (local.won > 0) {
-					$fireReapedFailure(row = local.row, message = "Job timed out after #local.rowTimeout# seconds (max retries exhausted)");
+					$fireReapedFailure(row = local.row, message = local.reapMessage);
 				}
 			}
 			if (local.won > 0) {
 				local.recovered++;
+				// Per-attempt history (#4497): the reaper ended this attempt. A no-op when off.
+				$jobBridge().$finishJobAttempt(jobId = local.row.id, attempt = local.currentAttempts, outcome = "reaped", error = local.reapMessage);
 			}
 		}
 
@@ -687,6 +706,10 @@ component {
 			if (local.cnt <= 0) {
 				return 0;
 			}
+			$jobBridge().$deleteAttemptsForJobs(
+				jobWhereSql = "status = :status AND #local.dateColumn# < :cutoff" & (Len(arguments.queue) ? " AND queue = :queue" : ""),
+				params = local.countParams
+			);
 			$jobsQuery(local.sql, local.params, {datasource = variables.$datasource});
 			return local.cnt;
 		} catch (any e) {

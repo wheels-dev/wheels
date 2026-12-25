@@ -842,9 +842,12 @@ component output="false" displayName="CLI Bridge" {
 	public struct function jobsInstallSource(required struct context, required struct params) {
 		local.rv = {};
 		try {
+			local.includeAttempts = StructKeyExists(arguments.params, "attempts")
+				&& (arguments.params.attempts == "true" || arguments.params.attempts == "1" || arguments.params.attempts == true);
 			local.rv.success = true;
 			local.rv.migrationName = "CreateWheelsJobTables";
-			local.rv.source = new wheels.JobSchema().migrationSource();
+			local.rv.attempts = local.includeAttempts;
+			local.rv.source = new wheels.JobSchema().migrationSource(includeAttempts = local.includeAttempts);
 			local.rv.message = "Jobs migration source generated";
 		} catch (any e) {
 			local.rv.success = false;
