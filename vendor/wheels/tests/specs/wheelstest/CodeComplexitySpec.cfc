@@ -13,8 +13,10 @@ component extends="wheels.WheelsTest" {
 		describe("CodeComplexity mirrors the complexity gate's masking (##4799)", () => {
 
 			var cc = new wheels.wheelstest.system.CodeComplexity();
-			// Lucee parses a literal `<cf` inside a string as a tag; build the `<` separately.
-			var lt = "<";
+			// Lucee parses a literal tag opener inside a string as a tag; build the
+			// angle bracket separately (a raw angle bracket in a literal confuses engines).
+			var angleOpen = chr(60);
+			var angleClose = chr(62);
 
 			var cfcFixture = ArrayToList([
 				'// comment line 1',
@@ -35,21 +37,21 @@ component extends="wheels.WheelsTest" {
 			], chr(10));
 
 			var cfmFixture = ArrayToList([
-				'<!--- a template comment',
-				'     spanning two lines --->',
-				lt & 'cfscript>',
+				angleOpen & '!--- a template comment',
+				'     spanning two lines ---' & angleClose,
+				angleOpen & 'cfscript>',
 				'	local.x = 1;',
 				'	if (local.x) {',
 				'		local.x = 2;',
 				'	}',
-				lt & '/cfscript>',
-				'<script>',
+				angleOpen & '/cfscript>',
+				angleOpen & 'script>',
 				'	function wheelsCopyErrorPayload(e) {',
 				'		if (e && e.message) { return "{}"; }',
 				'		return "";',
 				'	}',
 				'	function wheelsFilterTrace(t) { return t; }',
-				'</script>'
+				angleOpen & '/script>'
 			], chr(10));
 
 			it("does not count a function declared inside a string literal", () => {
@@ -72,13 +74,13 @@ component extends="wheels.WheelsTest" {
 
 			it("still counts tag-based cffunction and cfif", () => {
 				var tag = ArrayToList([
-					lt & 'cfcomponent>',
-					lt & 'cffunction name="fromTag">',
-					lt & 'cfif x>',
-					lt & 'cfset y = 1>',
-					lt & '/cfif>',
-					lt & '/cffunction>',
-					lt & '/cfcomponent>'
+					angleOpen & 'cfcomponent>',
+					angleOpen & 'cffunction name="fromTag">',
+					angleOpen & 'cfif x>',
+					angleOpen & 'cfset y = 1>',
+					angleOpen & '/cfif>',
+					angleOpen & '/cffunction>',
+					angleOpen & '/cfcomponent>'
 				], chr(10));
 				expect(cc.$countFunctions(tag)).toBe(1);
 				expect(cc.$cyclomatic(tag)).toBe(2);

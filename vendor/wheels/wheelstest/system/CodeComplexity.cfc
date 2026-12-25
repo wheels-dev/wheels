@@ -43,9 +43,9 @@ component output="false" {
 	variables.urlProtocol = "://";
 	variables.lineComment = "//[^" & variables.bs & "r" & variables.bs & "n]*";
 	variables.tagComment = "<!---.*?--->";
-	// Token search used by $mask(): tag comment, <script> block, line comment,
+	// Token search used by $mask(): tag comment, script block, line comment,
 	// block comment, string literal. "<" is concatenated (Lucee parses a
-	// literal "<cf" inside a string as a tag; the same reason tagDecision
+	// literal tag opener inside a string as a tag; the same reason tagDecision
 	// concatenates).
 	variables.maskToken = "<" & "!---|<" & "script|//|/" & variables.bs & "*|[""']";
 	// The '#' of a #expr# interpolation: a literal "#" in a CFML string would
