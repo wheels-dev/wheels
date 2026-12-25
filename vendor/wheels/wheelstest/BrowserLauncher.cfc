@@ -121,7 +121,7 @@ component {
     /**
      * Returns an array of filesystem paths — one per entry in the manifest's
      * `classpath` array. Used to build the Playwright runtime classpath
-     * (client + driver + driver-bundle + transitive deps = 7 JARs).
+     * (client + driver + driver-bundle + transitive deps = 8 JARs).
      */
     public array function $classpathJarPaths(required string installDir) {
         var paths = [];
@@ -188,8 +188,8 @@ component {
      * classloader lookups (`loadClass(...)`) can resolve Playwright classes.
      * The servlet's default classpath doesn't include them.
      *
-     * Takes an array because Playwright needs seven JARs on the classpath to
-     * boot (client + driver + driver-bundle + gson + Java-WebSocket + slf4j).
+     * Takes an array because Playwright needs eight JARs on the classpath to
+     * boot (client + driver + driver-bundle + gson + jspecify + Java-WebSocket + slf4j).
      * Lucee-specific; Adobe CF support deferred.
      *
      * Must be called before any acquireBrowser() call. Idempotent: subsequent
@@ -686,7 +686,7 @@ component {
 
     /**
      * Closes all acquired browsers, the Playwright instance, and the
-     * URLClassLoader (which holds native file handles on the seven JARs).
+     * URLClassLoader (which holds native file handles on the eight JARs).
      * Call once per test run, not per spec CFC.
      */
     public void function release() {
@@ -712,7 +712,7 @@ component {
             variables.$playwright = "";
         }
 
-        // Close the URLClassLoader so its native file handles on the seven
+        // Close the URLClassLoader so its native file handles on the eight
         // pinned JARs are released. Important on Windows (would prevent JAR
         // replacement) and prevents FD exhaustion if release() + new launcher
         // cycles happen in a long-running process.

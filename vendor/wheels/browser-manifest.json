@@ -1,30 +1,36 @@
 {
     "schemaVersion": 2,
-    "playwrightJavaVersion": "1.52.0",
+    "playwrightJavaVersion": "1.66.1",
     "classpath": [
         {
-            "filename": "playwright-1.52.0.jar",
-            "url": "https://repo1.maven.org/maven2/com/microsoft/playwright/playwright/1.52.0/playwright-1.52.0.jar",
-            "sha256": "37eb1cd92d971469834755e139fd3193d03674917b498cc51f4cae715237ba39",
-            "size": 619097
+            "filename": "playwright-1.66.1.jar",
+            "url": "https://repo1.maven.org/maven2/com/microsoft/playwright/playwright/1.66.1/playwright-1.66.1.jar",
+            "sha256": "e631e1406a80c8e6ab6d8d11a887353dc5a7261a361d7e7cfd5f6a6363ddf743",
+            "size": 1208445
         },
         {
-            "filename": "driver-1.52.0.jar",
-            "url": "https://repo1.maven.org/maven2/com/microsoft/playwright/driver/1.52.0/driver-1.52.0.jar",
-            "sha256": "bfed51b42047ff11c7de62d6756e3b4ec459f41ff407fd2082c8cc5e52e875df",
-            "size": 6863
+            "filename": "driver-1.66.1.jar",
+            "url": "https://repo1.maven.org/maven2/com/microsoft/playwright/driver/1.66.1/driver-1.66.1.jar",
+            "sha256": "294566da15645c4f907237035fdf3931e081cd595ec5158e2bc40d806032b487",
+            "size": 3359493
         },
         {
-            "filename": "driver-bundle-1.52.0.jar",
-            "url": "https://repo1.maven.org/maven2/com/microsoft/playwright/driver-bundle/1.52.0/driver-bundle-1.52.0.jar",
-            "sha256": "144c435fbca910da329a903a47d2f93bc9723acc1320a2b45b604ea335ae5242",
-            "size": 200138356
+            "filename": "driver-bundle-1.66.1.jar",
+            "url": "https://repo1.maven.org/maven2/com/microsoft/playwright/driver-bundle/1.66.1/driver-bundle-1.66.1.jar",
+            "sha256": "7f49a072acb81fbc078002d4f78adf7c248d22443872c200ca79b95bbfe3bb31",
+            "size": 231408730
         },
         {
-            "filename": "gson-2.12.1.jar",
-            "url": "https://repo1.maven.org/maven2/com/google/code/gson/gson/2.12.1/gson-2.12.1.jar",
-            "sha256": "ebee13d5fb7477cd7f1cc010e0c356df8ca80709715248da97f79e35ccb4fbec",
-            "size": 285943
+            "filename": "gson-2.15.0.jar",
+            "url": "https://repo1.maven.org/maven2/com/google/code/gson/gson/2.15.0/gson-2.15.0.jar",
+            "sha256": "96d3dd843dc2911de01cdabcd50064cb9e860353102a0a78c96fd833d396fc7d",
+            "size": 316396
+        },
+        {
+            "filename": "jspecify-1.0.1.jar",
+            "url": "https://repo1.maven.org/maven2/org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar",
+            "sha256": "070d75f261fe4c5b8202508366715f7f2d4660f88c8ef7e6d3575e48c9683b66",
+            "size": 3064
         },
         {
             "filename": "Java-WebSocket-1.6.0.jar",
@@ -33,22 +39,22 @@
             "size": 140686
         },
         {
-            "filename": "slf4j-api-2.0.17.jar",
-            "url": "https://repo1.maven.org/maven2/org/slf4j/slf4j-api/2.0.17/slf4j-api-2.0.17.jar",
-            "sha256": "7b751d952061954d5abfed7181c1f645d336091b679891591d63329c622eb832",
-            "size": 69908
+            "filename": "slf4j-api-2.0.20.jar",
+            "url": "https://repo1.maven.org/maven2/org/slf4j/slf4j-api/2.0.20/slf4j-api-2.0.20.jar",
+            "sha256": "7e1446499b359675d8aabe6af2de86b85e72ae8a2a932c0b40d0e5ba57097439",
+            "size": 70255
         },
         {
-            "filename": "slf4j-simple-2.0.17.jar",
-            "url": "https://repo1.maven.org/maven2/org/slf4j/slf4j-simple/2.0.17/slf4j-simple-2.0.17.jar",
-            "sha256": "ddfea59ac074c6d3e24ac2c38622d2d963895e17f70b38ed4bdae4d780be6964",
-            "size": 15716
+            "filename": "slf4j-simple-2.0.20.jar",
+            "url": "https://repo1.maven.org/maven2/org/slf4j/slf4j-simple/2.0.20/slf4j-simple-2.0.20.jar",
+            "sha256": "8e701404786a4f87219d39d4853c86dfe4e86ae99376a39749df6c08e75022e0",
+            "size": 15705
         }
     ],
     "browsers": {
-        "chromium": "136.0.7103.25",
-        "firefox": "137.0",
-        "webkit": "18.4"
+        "chromium": "161.0.8219.4",
+        "firefox": "162.0.1",
+        "webkit": "27.2"
     },
     "minJavaVersion": 21,
     "installDir": "~/.wheels/browser"
