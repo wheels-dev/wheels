@@ -25,7 +25,7 @@ jobs:
   #############################################
   fast-test:
     name: "Lucee 7 + SQLite (LuCLI)"
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     env:
       WHEELS_CI: "true"
       WHEELS_BROWSER_TEST_BASE_URL: "http://localhost:30007"
@@ -286,7 +286,7 @@ jobs:
   deploy-api-snapshot:
     needs: fast-test
     if: github.event_name == 'push'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
       deployments: write
