@@ -19,7 +19,6 @@
 			"serverHomeDirectory":".engine/adobe2025"
 	},
 	"jvm":{
-        "javaVersion":"openjdk21_jdk",
         "heapSize":"2048",
         "minHeapSize":"512"
     },
