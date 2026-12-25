@@ -53,7 +53,7 @@ permissions:
 jobs:
   resolve:
     name: Resolve current Adobe patches
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       matrix: ${{ steps.resolve.outputs.matrix }}
     steps:
@@ -104,7 +104,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     env:
       ENGINE: ${{ matrix.engine }}
       VERSION: ${{ matrix.version }}
