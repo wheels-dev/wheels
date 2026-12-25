@@ -738,7 +738,7 @@ jobs:
 
       - name: Upload test result artifacts
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: test-results-${{ matrix.cfengine }}-${{ matrix.database }}${{ matrix.suffix }}
           # The startup-body HTML and the Wheels app log are the evidence the
@@ -751,7 +751,7 @@ jobs:
 
       - name: Upload JUnit XML artifacts
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: junit-${{ matrix.cfengine }}-${{ matrix.database }}${{ matrix.suffix }}
           path: /tmp/junit-results/

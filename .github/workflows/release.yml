@@ -958,7 +958,7 @@ jobs:
 
       - name: Upload smoke-test logs on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: smoke-test-logs
           path: |
