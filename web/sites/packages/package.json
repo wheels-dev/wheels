@@ -13,7 +13,7 @@
 	},
 	"dependencies": {
 		"@astrojs/sitemap": "^3.7.8",
-		"@shikijs/rehype": "^3.3.0",
+		"@shikijs/rehype": "^4.8.2",
 		"@wheels-dev/ui": "workspace:*",
 		"astro": "^7.5.0",
 		"rehype-sanitize": "^6.0.0",
