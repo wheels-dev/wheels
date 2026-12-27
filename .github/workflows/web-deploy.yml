@@ -326,7 +326,7 @@ jobs:
           github.event_name == 'push' &&
           needs.detect-scope.outputs.blog_content_changed == 'true' &&
           steps.regress.outcome == 'success'
-        uses: actions/create-github-app-token@v2
+        uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ secrets.WHEELS_BOT_APP_ID }}
           private-key: ${{ secrets.WHEELS_BOT_PRIVATE_KEY }}
