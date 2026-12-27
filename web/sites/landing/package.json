@@ -12,7 +12,7 @@
 		"test": "vitest run --passWithNoTests"
 	},
 	"dependencies": {
-		"astro": "^7.5.0",
+		"astro": "^7.5.3",
 		"@wheels-dev/ui": "workspace:*"
 	},
 	"devDependencies": {
