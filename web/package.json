@@ -23,7 +23,7 @@
 	},
 	"devDependencies": {
 		"pixelmatch": "^8.0.0",
-		"playwright": "^1.66.0",
+		"playwright": "^1.66.1",
 		"pngjs": "^7.0.0",
 		"prettier": "^3.10.3",
 		"prettier-plugin-astro": "^0.14.1",
