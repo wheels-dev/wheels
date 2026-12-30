@@ -17,9 +17,11 @@
  * arguments.applicationScope. The fix routes `$simpleLock` through
  * arguments.applicationScope.wo and guards it with
  * StructKeyExists(arguments.applicationScope, "wo") so a reclaimed scope
- * degrades to a no-op instead of a hard error. Unlike onApplicationEnd, this
- * path does not `$include` onapplicationend.cfm, so it does not need the
- * extra `wheels` / `eventPath` StructKeyExists checks.
+ * degrades to a no-op instead of a hard error. Like onApplicationEnd, the
+ * guard also checks `wheels` and `eventPath`: $runOnSessionEnd reads
+ * arguments.applicationScope.wheels.eventPath, so a partially reclaimed scope
+ * that kept `wo` but lost `wheels`/`eventPath` would throw there (issue
+ * ##4813 follow-up).
  *
  * This is a structural guard: the failure only manifests on Adobe CF during
  * real session-reaper teardown, which cannot be reproduced inside a spec
@@ -138,21 +140,49 @@ component extends="wheels.WheelsTest" {
 						);
 
 						// 3. The dereference must be guarded so a reclaimed scope
-						//    degrades to a no-op instead of a hard error. Only the
-						//    `wo` check is required — this path uses `$simpleLock`,
-						//    not `$include`, so eventPath / wheels-struct guards
-						//    are out of scope.
-						var guardPos = reFindNoCase(
+						//    degrades to a no-op instead of a hard error. All three
+						//    checks onApplicationEnd uses are required here too:
+						//    $runOnSessionEnd reads
+						//    arguments.applicationScope.wheels.eventPath, so a
+						//    partially reclaimed scope that kept `wo` but lost
+						//    `wheels` / `eventPath` would throw inside it (issue
+						//    ##4813 follow-up). Each guard must precede the
+						//    dereference.
+						var woGuardPos = reFindNoCase(
 							"StructKeyExists\s*\(\s*arguments\.applicationScope\s*,\s*[""']wo[""']\s*\)",
 							fnBody
 						);
+						var wheelsGuardPos = reFindNoCase(
+							"StructKeyExists\s*\(\s*arguments\.applicationScope\s*,\s*[""']wheels[""']\s*\)",
+							fnBody
+						);
+						var eventPathGuardPos = reFindNoCase(
+							"StructKeyExists\s*\(\s*arguments\.applicationScope\.wheels\s*,\s*[""']eventPath[""']\s*\)",
+							fnBody
+						);
 						var derefPos = reFindNoCase("arguments\.applicationScope\.wo\.", fnBody);
-						expect(guardPos > 0 && guardPos < derefPos).toBeTrue(
+						expect(woGuardPos > 0 && woGuardPos < derefPos).toBeTrue(
 							relPath & " onSessionEnd() must guard "
 							& "arguments.applicationScope.wo with "
 							& "StructKeyExists(arguments.applicationScope, ""wo"") before "
 							& "dereferencing it, so a torn-down scope short-circuits cleanly "
 							& "(issue ##3379)."
+						);
+						expect(wheelsGuardPos > 0 && wheelsGuardPos < derefPos).toBeTrue(
+							relPath & " onSessionEnd() must also guard "
+							& "arguments.applicationScope.wheels with "
+							& "StructKeyExists(arguments.applicationScope, ""wheels"") before "
+							& "dereferencing it: $runOnSessionEnd reads "
+							& "arguments.applicationScope.wheels.eventPath, so a partially "
+							& "reclaimed scope that kept wo but lost wheels would throw "
+							& "there (issue ##4813 follow-up)."
+						);
+						expect(eventPathGuardPos > 0 && eventPathGuardPos < derefPos).toBeTrue(
+							relPath & " onSessionEnd() must also guard "
+							& "arguments.applicationScope.wheels.eventPath with "
+							& "StructKeyExists(arguments.applicationScope.wheels, ""eventPath"") "
+							& "before dereferencing it, matching onApplicationEnd (issue "
+							& "##4813 follow-up)."
 						);
 					});
 				})(rel);
