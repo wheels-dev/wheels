@@ -235,7 +235,15 @@ component output="false" {
 		// live application scope can already be torn down (same class of failure
 		// as onApplicationEnd, issue #3379). Route through the passed-in
 		// arguments.applicationScope and guard so a reclaimed scope is a no-op.
-		if (StructKeyExists(arguments.applicationScope, "wo")) {
+		// $runOnSessionEnd reads arguments.applicationScope.wheels.eventPath, so
+		// guard `wheels` and `eventPath` too, exactly like onApplicationEnd: a
+		// partially reclaimed scope that kept `wo` but lost `wheels` must not
+		// throw there (#4813 follow-up).
+		if (
+			StructKeyExists(arguments.applicationScope, "wo")
+			&& StructKeyExists(arguments.applicationScope, "wheels")
+			&& StructKeyExists(arguments.applicationScope.wheels, "eventPath")
+		) {
 			arguments.applicationScope.wo.$simpleLock(
 				name = local.lockName,
 				execute = "$runOnSessionEnd",
