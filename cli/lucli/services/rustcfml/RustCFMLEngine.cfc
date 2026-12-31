@@ -32,7 +32,7 @@ component {
 	 * check-version.sh bumps ENGINE_VERSION, and RustCFMLEnginePinSpec fails
 	 * on drift (#3812).
 	 */
-	variables.engineVersion = "v0.770.1";
+	variables.engineVersion = "v0.771.0";
 
 	/**
 	 * sha256 of each release asset of the pinned version. install() refuses a
@@ -42,9 +42,9 @@ component {
 	 * on drift.
 	 */
 	variables.engineSha256 = {};
-	variables.engineSha256["rustcfml-linux-aarch64"] = "b0d0fb87c217d252fb8dd5749b042a7554d7a21a101442bf9d04402001d8e231";
-	variables.engineSha256["rustcfml-linux-x86_64"] = "36e6db315e4f279fc7edad26352a323d44c723bf155f3f5a3c9fade957758e48";
-	variables.engineSha256["rustcfml-macos-aarch64"] = "257d3f2820c4f08fa53be5765097190817fba86638d001ea99b6bd79851f3e4c";
+	variables.engineSha256["rustcfml-linux-aarch64"] = "f8d38486a9cd619cd3a1e1d93c7ed3a12aabc4b9fb23b02f78279d3062eb6154";
+	variables.engineSha256["rustcfml-linux-x86_64"] = "d998a47c8a5d7a46d2821dee4711b05ddccfeef4a0081717e1d4dfacacff73f6";
+	variables.engineSha256["rustcfml-macos-aarch64"] = "ec2443cf58ad1f46e572f4977dd7c99b04be442b1192ca2f30b7defb602f9792";
 
 	variables.wheelsHome = "";
 
