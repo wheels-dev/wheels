@@ -179,7 +179,7 @@ jobs:
       #     the newest API JSON committed and says so in a warning, rather than
       #     failing the recovery path.
       - name: Setup Node for Docs Index
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
 
@@ -372,7 +372,7 @@ jobs:
       # stages. Built here so it lands on the SAME release tag as the core and
       # module zips — that is what both consumers resolve against.
       - name: Setup Node for Docs Bundle
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
 
